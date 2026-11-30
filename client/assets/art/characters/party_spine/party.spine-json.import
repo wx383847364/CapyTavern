@@ -1,0 +1,14 @@
+[remap]
+
+importer="spine.json"
+type="SpineSkeletonFileResource"
+uid="uid://drmm1k5cghqhc"
+path="res://.godot/imported/party.spine-json-980df5031ccc6218d7e62287e042befa.spjson"
+
+[deps]
+
+source_file="res://assets/art/characters/party_spine/party.spine-json"
+dest_files=["res://.godot/imported/party.spine-json-980df5031ccc6218d7e62287e042befa.spjson"]
+
+[params]
+
