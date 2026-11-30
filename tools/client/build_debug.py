@@ -104,6 +104,38 @@ def build_debug(repo, build):
                 path = web / name
                 if not path.is_file() or path.stat().st_size == 0:
                     raise RuntimeError(f"Web 导出缺少 {name}")
+
+            # 两端必须带各自的 Release 扩展，Web 还依赖可动态链接的引擎侧模块。
+            mac_release_name = "libspine_godot.macos.template_release"
+            framework = app / "Contents/Frameworks" / f"{mac_release_name}.framework"
+            for path in (framework / mac_release_name, framework / "Resources/Info.plist"):
+                if not path.is_file() or path.stat().st_size == 0:
+                    raise RuntimeError(f"Mac App 缺少 Spine Release Framework 文件 {path.name}")
+
+            web_release_name = "libspine_godot.web.template_release.wasm32.nothreads.wasm"
+            for name in ("index.side.wasm", web_release_name):
+                path = web / name
+                if not path.is_file():
+                    raise RuntimeError(f"Web 导出缺少 {name}")
+                with path.open("rb") as module:
+                    if module.read(8) != b"\x00asm\x01\x00\x00\x00":
+                        raise RuntimeError(f"Web 导出的模块无效 {name}")
+            if web_release_name not in (web / "index.html").read_text(encoding="utf-8"):
+                raise RuntimeError(f"Web 导出未配置 Spine Release 模块 {web_release_name}")
+
+            # Web 静态目录和 Mac 资源目录各自带原样许可，随对应产物交付。
+            for name in ("Spine-Runtimes-LICENSE.txt", "godot-cpp-LICENSE.md"):
+                notice = project / "bin" / name
+                if not notice.is_file() or notice.stat().st_size == 0:
+                    raise RuntimeError(f"缺少运行时许可 {name}")
+                shutil.copy2(notice, app / "Contents/Resources")
+                shutil.copy2(notice, web)
+            print("已核对 Mac Framework、Web 模块和两端运行时许可", flush=True)
+            # Godot 导出与许可复制均已结束，仅给外层 App 封签，保留内嵌 Framework 的原签名。
+            print("本地封签并验证 Mac App", flush=True)
+            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(app)], check=True)
+            # 递归核对所有架构和内嵌代码，任何签名错误都由临时目录回收，旧产物仍可使用。
+            subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)], check=True)
             publish(candidate, build / "debug")
     finally:
         os.close(lock_fd)
@@ -131,7 +163,7 @@ def main():
             print(f"试玩包已更新 {build / 'debug'}")
     except KeyboardInterrupt:
         return 130
-    except (OSError, RuntimeError) as error:
+    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
         print(error, file=sys.stderr)
         return 1
     return 0
