@@ -6,6 +6,14 @@
     "color": "c8553d",
     "max_hp": 750,
     "speed": 190,
+    "tavern_speed": 220,
+    "spine": {
+      "asset_path": "res://assets/art/characters/party_spine/party",
+      "skin": "warrior",
+      "attack_animation": "attack",
+      "run_speed": 1.00,
+      "scale": 1.00
+    },
     "threat_coef": 3.0,
     "armor": 60,
     "magic_resist": 20,
@@ -34,6 +42,14 @@
     "color": "e0b341",
     "max_hp": 475,
     "speed": 230,
+    "tavern_speed": 220,
+    "spine": {
+      "asset_path": "res://assets/art/characters/party_spine/party",
+      "skin": "rogue",
+      "attack_animation": "attack_rogue",
+      "run_speed": 1.00,
+      "scale": 1.00
+    },
     "threat_coef": 1.0,
     "armor": 20,
     "magic_resist": 20,
@@ -62,6 +78,14 @@
     "color": "4f8fe0",
     "max_hp": 375,
     "speed": 180,
+    "tavern_speed": 220,
+    "spine": {
+      "asset_path": "res://assets/art/characters/party_spine/party",
+      "skin": "mage",
+      "attack_animation": "attack_mage",
+      "run_speed": 1.00,
+      "scale": 1.00
+    },
     "threat_coef": 1.0,
     "armor": 5,
     "magic_resist": 40,
@@ -100,6 +124,14 @@
     "color": "e8e8e8",
     "max_hp": 425,
     "speed": 180,
+    "tavern_speed": 220,
+    "spine": {
+      "asset_path": "res://assets/art/characters/party_spine/party",
+      "skin": "priest",
+      "attack_animation": "attack_priest",
+      "run_speed": 1.00,
+      "scale": 1.00
+    },
     "threat_coef": 1.0,
     "armor": 10,
     "magic_resist": 40,

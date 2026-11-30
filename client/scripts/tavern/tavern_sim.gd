@@ -36,16 +36,22 @@ var panel: String = ""
 var hovered_object: String = ""
 
 var _objects: Dictionary = {}   # id -> {kind, name, rect, approach, range}
-var _speed: float = 220.0
+var _roles: Dictionary = {}
+var _layout_speed: float = 220.0
+# 按职业键保留本大厅的临时覆盖，换回队长时仍用该队长自己的值。
+var debug_speeds: Dictionary[String, float] = {}
 var _eps: float = 4.0
 
 
-func setup(tavern_layout: Dictionary, bus: TavernEvents) -> void:
+## 初始化导航和大厅角色表；单独使用布局的调用方仍以布局移速为默认。
+func setup(tavern_layout: Dictionary, bus: TavernEvents, roles: Dictionary = {}) -> void:
 	layout = tavern_layout
 	events = bus
 	nav = TavernNav.new()
 	nav.setup(layout)
-	_speed = float(layout["captain"]["speed"])
+	_layout_speed = float(layout["captain"]["speed"])
+	_roles = roles
+	debug_speeds.clear()
 	_eps = float(layout["arrive_eps"])
 	_objects.clear()
 	for entry: Dictionary in layout["objects"]:
@@ -249,6 +255,16 @@ func _in_range(info: Dictionary) -> bool:
 
 # ── 推进 ──
 
+## 取指定队长的表内默认移速；旧布局或缺失角色行沿用原速度。
+func default_speed(class_id: String) -> float:
+	return float(_roles.get(class_id, {}).get("tavern_speed", _layout_speed))
+
+
+## 方向、点地及交互靠近共用同一个实际移速。
+func captain_speed() -> float:
+	return debug_speeds.get(captain_class, default_speed(captain_class))
+
+
 ## 推进权威移动，可将本步实际抵达的路点写入调用方的显示缓冲。
 func step(dt: float, corners := PackedVector2Array()) -> void:
 	time += dt
@@ -256,7 +272,7 @@ func step(dt: float, corners := PackedVector2Array()) -> void:
 	if panel != "":
 		return
 	if not move_direction.is_zero_approx():
-		var next := nav.step_direction(captain_pos, move_direction * _speed * dt)
+		var next := nav.step_direction(captain_pos, move_direction * captain_speed() * dt)
 		if not next.is_equal_approx(captain_pos):
 			captain_facing = (next - captain_pos).angle()
 			captain_pos = next
@@ -264,7 +280,7 @@ func step(dt: float, corners := PackedVector2Array()) -> void:
 		return
 	if path.is_empty():
 		return
-	var budget := _speed * dt
+	var budget := captain_speed() * dt
 	var moved := false
 	while budget > 0.0 and path_index < path.size():
 		var target := path[path_index]

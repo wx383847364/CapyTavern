@@ -16,12 +16,12 @@ var _attack_scale := 1.0
 var _attack_facing := 1
 
 
-## 创建本单位的皮肤实例，记录资源中的普攻时长。单位反馈由父层在角色前方绘制。
-func attach(body: Node2D, class_id: String) -> bool:
-	sprite = CharacterSpine.create(class_id)
+## 用角色行配置皮肤和普攻，记录动作原时长；单位反馈仍由父层画在角色前方。
+func attach(body: Node2D, spine: Dictionary) -> bool:
+	sprite = CharacterSpine.create(spine)
 	if sprite == null:
 		return false
-	_attack_name = CharacterSpine.ATTACKS[class_id]
+	_attack_name = String(spine["attack_animation"])
 	var data: Resource = sprite.call("get_skeleton_data_res")
 	_attack_duration = float(data.call("find_animation", _attack_name).call("get_duration"))
 	if not is_finite(_attack_duration) or _attack_duration <= 0.0:
@@ -33,10 +33,10 @@ func attach(body: Node2D, class_id: String) -> bool:
 	return true
 
 
-## 暂停时只对齐画面脚点，动画姿势和起手计时一起冻结。
-func advance(unit: Dictionary, attack: Dictionary, delta: float, paused: bool) -> void:
+## 暂停时只对齐显示脚点和缩放。跑步变速即时应用，待机与普攻保持原播放口径。
+func advance(unit: Dictionary, attack: Dictionary, delta: float, paused: bool, spine: Dictionary) -> void:
 	sprite.position = unit["pos"]
-	var size := float(unit["radius"]) * 2.0 / CharacterSpine.SOURCE_HEIGHT
+	var size := float(unit["radius"]) * 2.0 / CharacterSpine.SOURCE_HEIGHT * float(spine.get("scale", 1.0))
 	var motion: Dictionary = unit["motion"]
 	var facing: int = motion["facing"]
 	var moving: bool = motion["moving"]
@@ -63,6 +63,8 @@ func advance(unit: Dictionary, attack: Dictionary, delta: float, paused: bool) -
 	# 翻转骨架本身，避免 Godot 分解负 X 缩放时旋转宿主节点。
 	sprite.scale = Vector2(size, size)
 	sprite.call("get_skeleton").call("set_scale_x", float(_attack_facing if _animation == _attack_name else facing))
+	if _animation == "run":
+		sprite.call("set_time_scale", float(spine.get("run_speed", 1.0)))
 	if changed or not paused:
 		sprite.call("update_skeleton", 0.0 if changed else delta)
 

@@ -15,6 +15,11 @@ const TOP_LEVEL_PARAMS: Array[String] = ["cost", "cooldown"]
 const EFFECT_PARAMS := {"damage": ["damage", "amount"], "heal": ["heal", "amount"]}
 
 
+## 读取角色行并跳过表头元数据；大厅和独立表现视图也使用同一份客户端副本。
+static func load_classes() -> Dictionary:
+	return _strip_meta(_read_json(BALANCE_DIR.path_join("classes.json")))
+
+
 ## options：
 ##   talents  {class_id: "t1"|"t2"}，缺省或非法标识回默认 t1
 ##   sets     [class_id, ...] 已凑齐两件套的职业

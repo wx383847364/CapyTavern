@@ -14,6 +14,8 @@ const SaveStore := preload("res://scripts/data/save_store.gd")
 const SaveService := preload("res://scripts/data/save_service.gd")
 const TavernRoster := preload("res://scripts/tavern/tavern_roster.gd")
 const TavernUi := preload("res://scenes/ui/tavern_ui.gd")
+const RoleDebugPanel := preload("res://scenes/ui/role_debug_panel.gd")
+const BalanceLoader := preload("res://scripts/data/balance_loader.gd")
 const StageText := preload("res://scripts/data/stage_text.gd")
 const SortieSession := preload("res://scripts/tavern/sortie_session.gd")
 const BattleLaunch := preload("res://scripts/battle/battle_launch.gd")
@@ -39,6 +41,9 @@ var _stepping := false
 var _toast: String = ""
 var _toast_until_ms: int = 0
 var _class_colors: Dictionary = {}
+var _role_rows: Dictionary = {}
+var _debug_spines: Dictionary[String, Dictionary] = {}
+var _role_debug: RoleDebugPanel
 var _loading: bool = false
 var _accept_direction := true
 var _panel_sync_queued := false
@@ -66,7 +71,8 @@ func _ready() -> void:
 	events.echo_stdout = OS.get_cmdline_user_args().has("--echo")
 	events.open_log(LOG_PATH)
 	sim = TavernSim.new()
-	sim.setup(layout, events)
+	_role_rows = BalanceLoader.load_classes()
+	sim.setup(layout, events, _role_rows)
 	var geometry := _geometry_problems(layout)
 	if not geometry.is_empty():
 		push_error("酒馆布局几何不合法：" + "; ".join(geometry))
@@ -90,6 +96,12 @@ func _ready() -> void:
 	ui = TavernUi.new()
 	add_child(ui)
 	ui.setup(roster)
+	_role_debug = RoleDebugPanel.new()
+	_role_debug.name = "RoleDebug"
+	add_child(_role_debug)
+	_role_debug.value_changed.connect(_on_debug_value_changed)
+	_role_debug.restore_requested.connect(_on_debug_restore)
+	_role_debug.input_boundary_changed.connect(_on_debug_input_boundary)
 	ui.open_requested.connect(_on_open_requested)
 	ui.close_requested.connect(_on_close_requested)
 	ui.party_changed.connect(_on_party_changed)
@@ -305,13 +317,60 @@ func _formal_lock_problem(specs: Array) -> String:
 	return "" if frozen_sets == sets else "正式出征的套装快照不一致"
 
 
+## 旧占位本体的职业颜色和角色设定共用已读取的角色行。
 func _load_class_colors() -> void:
-	var raw: Variant = JSON.parse_string(FileAccess.get_file_as_string("res://data/balance/classes.json"))
-	if typeof(raw) != TYPE_DICTIONARY:
+	for class_id: String in _role_rows:
+		_class_colors[class_id] = String(_role_rows[class_id].get("color", "ffffff"))
+
+
+## 当前队长优先使用本场覆盖。原表字典只读，调参时复制再修改。
+func _captain_spine() -> Dictionary:
+	var class_id := sim.captain_class
+	return _debug_spines.get(class_id, _role_rows.get(class_id, {}).get("spine", {}))
+
+
+## 以当前队长身份刷新调试控件，成员为空或角色行缺失时禁用。
+func _sync_role_debug(spine: Dictionary, force: bool = false) -> void:
+	if _role_debug == null:
 		return
-	for class_id in raw:
-		if not String(class_id).begins_with("_"):
-			_class_colors[String(class_id)] = String(raw[class_id].get("color", "ffffff"))
+	var class_id := sim.captain_class
+	var role: Dictionary = _role_rows.get(class_id, {})
+	if not sim.has_captain or role.is_empty():
+		_role_debug.show_target("", "", {})
+		return
+	_role_debug.show_target(class_id, "当前队长 · %s" % role["name"], {
+		"speed": sim.captain_speed(),
+		"run_speed": spine.get("run_speed", 1.0),
+		"scale": spine.get("scale", 1.0),
+	}, force)
+
+
+## 只改仍为当前队长的角色；移动立即用新值，表现使用独立的配置副本。
+func _on_debug_value_changed(class_id: String, key: String, value: float) -> void:
+	if not sim.has_captain or sim.captain_class != class_id:
+		return
+	if key == "speed":
+		sim.debug_speeds[class_id] = value
+	else:
+		var spine := _captain_spine().duplicate()
+		spine[key] = value
+		_debug_spines[class_id] = spine
+	_refresh_view()
+
+
+## 删除当前队长的临时覆盖，速度、动作和缩放重新读取角色表默认值。
+func _on_debug_restore(class_id: String) -> void:
+	if not sim.has_captain or sim.captain_class != class_id:
+		return
+	sim.debug_speeds.erase(class_id)
+	_debug_spines.erase(class_id)
+	_sync_role_debug(_captain_spine(), true)
+	_refresh_view()
+
+
+## 开关工具和编辑边界只结束持续方向，已接受的点地指令仍在执行。
+func _on_debug_input_boundary() -> void:
+	controller.update_direction(false)
 
 
 ## 出生点、默认落点、交互落点必须站得住，否则布局写错了。
@@ -361,11 +420,17 @@ func _notification(what: int) -> void:
 
 ## 只在可以移动的场景状态接收方向，打开面板时交给界面焦点处理。
 func _can_move_direction() -> bool:
-	return _accept_direction and sim != null and sim.has_captain and sim.panel.is_empty() and not _loading
+	return _accept_direction and sim != null and sim.has_captain and sim.panel.is_empty() and not _loading and (_role_debug == null or not _role_debug.owns_keyboard())
 
 
-## 整备优先处理 Esc，原生拖拽和比较都取消后才释放场景输入。
+## 调试草稿优先处理 Esc；其后沿用整备取消拖拽和比较的顺序。
 func _input(event: InputEvent) -> void:
+	if _role_debug != null:
+		if _role_debug.capture_before_gui(event):
+			get_viewport().set_input_as_handled()
+			return
+		if _role_debug.owns_keyboard():
+			return
 	if sim != null and sim.panel == "prepare" and event.is_action_pressed("cancel_layer", false):
 		if not ui.handle_escape():
 			controller.on_escape()
@@ -375,9 +440,9 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
-## 分发界面未消费的交互左键和走位右键。
+## 只分发界面外的交互左键与走位右键。
 func _unhandled_input(event: InputEvent) -> void:
-	if sim == null:
+	if sim == null or (_role_debug != null and _role_debug.blocks_game_input(event)):
 		return
 	if event is InputEventMouseMotion:
 		controller.on_hover(_event_pos(event))
@@ -461,6 +526,7 @@ func _refresh_view(delta: float = 0.0) -> void:
 			_motion.record(sim.time, sim.captain_pos, 0)
 			_display_pos = sim.captain_pos
 		snapshot["pos"] = _display_pos
+		snapshot["spine"] = _captain_spine()
 		# 显示轨迹最后一步涵盖点地、方向键及摇杆，贴墙未迈步时保持待机。
 		if snapshot["panel"] == "" and _motion.samples.size() == 2:
 			var previous: Vector2 = _motion.samples[0]["pos"]
@@ -468,6 +534,7 @@ func _refresh_view(delta: float = 0.0) -> void:
 	else:
 		_motion = null
 	_view.call("render", snapshot, _toast, service.members().size() if service != null else 0, delta, walking)
+	_sync_role_debug(snapshot.get("spine", {}))
 
 
 

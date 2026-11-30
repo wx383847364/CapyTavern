@@ -11,6 +11,7 @@ const MovementInput := preload("res://scripts/input/movement_input.gd")
 const BattleController := preload("res://scripts/input/battle_controller.gd")
 const DisplayOptionsScript := preload("res://scripts/input/display_options.gd")
 const BattleViewScript := preload("res://scenes/ui/battle_view.gd")
+const RoleDebugPanel := preload("res://scenes/ui/role_debug_panel.gd")
 const BattleBot := preload("res://scripts/input/battle_bot.gd")
 const SaveStore := preload("res://scripts/data/save_store.gd")
 const SaveService := preload("res://scripts/data/save_service.gd")
@@ -36,6 +37,9 @@ var _stepping := false
 var _toast: String = ""
 var _toast_until_ms: int = 0
 var _config: Dictionary = {}
+var _role_debug: RoleDebugPanel
+# 真实移速在各 Unit 上，呈现参数按单位 ID 单独保存并提供给 View。
+var _debug_spines: Dictionary[int, Dictionary] = {}
 var _leaving: bool = false
 ## 出征进来的战斗（P4）：结算写存档，回酒馆。
 var _service: SaveService = null
@@ -123,6 +127,14 @@ func _ready() -> void:
 	if use_formal:
 		events.cast_resolved.connect(_on_formal_cast)
 		sim.publish_formal_start()
+	_role_debug = RoleDebugPanel.new()
+	_role_debug.name = "RoleDebug"
+	add_child(_role_debug)
+	_role_debug.value_changed.connect(_on_debug_value_changed)
+	_role_debug.restore_requested.connect(_on_debug_restore)
+	_role_debug.input_boundary_changed.connect(_on_debug_input_boundary)
+	_view.set("role_rows", _config["classes"])
+	_view.set("debug_spines", _debug_spines)
 	if sim.player_controls:
 		events.health_effect_applied.connect(_on_health_effect_applied)
 		events.selection_changed.connect(_on_feedback_selection)
@@ -278,6 +290,67 @@ func _refresh_view(final_frame: bool = false, animation_delta: float = 0.0) -> v
 			"prefs": controller.preferences, "settings": _settings_open, "aim": aim,
 			"display": _display_options.limits() if _settings_open and _display_options != null else {}}
 	_view.call("render", frame, controller.selected_slot, text, ProjectSettings.globalize_path(LOG_PATH), animation_delta)
+	_sync_role_debug()
+
+
+## 只允许调本场当前选中的存活可控友方，暂停时也可为恢复后的移动预设数值。
+func _role_debug_target() -> BattleSim.Unit:
+	if not sim.player_controls or sim.finished or _leaving:
+		return null
+	var unit := controller.selected_unit()
+	return unit if unit != null and unit.alive and unit.controllable and unit.side == "ally" else null
+
+
+## 默认配置只读；每个单位的视觉参数可有本场独立覆盖。
+func _unit_spine(unit: BattleSim.Unit) -> Dictionary:
+	return _debug_spines.get(unit.id, _config["classes"][unit.kind].get("spine", {}))
+
+
+## 跟随选人和倒地状态刷新目标，显示当前单位的实际速度和视觉倍率。
+func _sync_role_debug(force: bool = false) -> void:
+	if _role_debug == null:
+		return
+	var unit := _role_debug_target()
+	if unit == null:
+		_role_debug.show_target("", "", {})
+		return
+	var spine := _unit_spine(unit)
+	_role_debug.show_target(str(unit.id), "当前友方 · %s" % unit.display_name, {
+		"speed": unit.speed,
+		"run_speed": spine.get("run_speed", 1.0),
+		"scale": spine.get("scale", 1.0),
+	}, force)
+
+
+## 即时写入当前选中单位的移动速度或视觉覆盖，过期目标请求直接忽略。
+func _on_debug_value_changed(target_id: String, key: String, value: float) -> void:
+	var unit := _role_debug_target()
+	if unit == null or str(unit.id) != target_id:
+		return
+	if key == "speed":
+		unit.speed = value
+	else:
+		var spine := _unit_spine(unit).duplicate()
+		spine[key] = value
+		_debug_spines[unit.id] = spine
+	_refresh_view()
+
+
+## 从本场角色表恢复实际移速，用同表的 Spine 默认值重绘当前单位。
+func _on_debug_restore(target_id: String) -> void:
+	var unit := _role_debug_target()
+	if unit == null or str(unit.id) != target_id:
+		return
+	unit.speed = float(_config["classes"][unit.kind]["speed"])
+	_debug_spines.erase(unit.id)
+	_sync_role_debug(true)
+	_refresh_view()
+
+
+## 进入或退出调参交互时，持续输入等待松手，旧瞄准不会随录入按键释放。
+func _on_debug_input_boundary() -> void:
+	controller.interrupt_direction()
+	_cancel_aim()
 
 
 ## 实际命中时按当前操控身份筛选个人反馈，飞弹冲击供全队观察。
@@ -349,17 +422,25 @@ func _on_ended(result: String, reason: String, elapsed: float) -> void:
 
 ## 活动战场接收方向；暂停、设置、回程和自动战斗都不采纳手动方向。
 func _can_move_direction() -> bool:
-	return _accept_direction and sim != null and not sim.paused and not sim.finished and not _leaving and not _settings_open and bot == null
+	return _accept_direction and sim != null and not sim.paused and not sim.finished and not _leaving and not _settings_open and bot == null and (_role_debug == null or not _role_debug.owns_keyboard())
 
 
-## 场景正在接收方向时，阻止同一输入同时驱动界面焦点。
+## 调参时保留 GUI 键盘处理；面板内的鼠标位置也能截断战斗落点。
 func _input(event: InputEvent) -> void:
+	if _role_debug != null:
+		if event is InputEventMouse and _role_debug.covers_point(event.position):
+			_pointer = _event_pos(event)
+		if _role_debug.capture_before_gui(event):
+			get_viewport().set_input_as_handled()
+			return
 	if _can_move_direction() and MovementInput.handles(event):
 		get_viewport().set_input_as_handled()
 
 
-## 战斗先分流真人输入与隔离入口；重复按键不产生请求，真人瞄准可接收释放。
+## 调参键鼠不落到战场，再分流真人输入和独立验证入口。
 func _unhandled_input(event: InputEvent) -> void:
+	if _role_debug != null and _role_debug.blocks_game_input(event):
+		return
 	if _skill_validation_mode and not _skill_validation_current():
 		_close_skill_validation()
 		return
@@ -497,8 +578,10 @@ func _player_input(event: InputEvent) -> void:
 	_refresh_view()
 
 
-## 地面瞄准允许覆盖场上单位，界面和留白会截断落点。
+## 瞄准可落在场上单位脚下，调试工具、原 HUD 和留白截断落点。
 func _pointer_is_ground() -> bool:
+	if _role_debug != null and _role_debug.covers_point(get_global_transform_with_canvas() * _pointer):
+		return false
 	var hit: Dictionary = _view.call("hit_test", _pointer)
 	return hit.is_empty() or hit.get("kind") == "world_target"
 

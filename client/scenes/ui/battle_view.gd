@@ -31,8 +31,9 @@ const SKILL_Y := 956.0
 const BACK_BUTTON := Rect2(830, 650, 260, 70)
 const TARGET_BAR := Rect2(596, 11, 454, 82)
 const TARGET_OF_TARGET_BAR := Rect2(1057, 11, 292, 82)
-const OUTPUT_PANEL := Rect2(1375, 15, 253, 181)
-const THREAT_PANEL := Rect2(1633, 15, 262, 181)
+# 顶边为常驻调试按钮留出空间，其余区域仍按原坐标命中。
+const OUTPUT_PANEL := Rect2(1375, 64, 253, 181)
+const THREAT_PANEL := Rect2(1633, 64, 262, 181)
 const SETTINGS_BUTTON := Rect2(535, 108, 92, 37)
 const RETREAT_BUTTON := Rect2(1784, 942, 110, 120)
 const SETTINGS_PANEL := Rect2(658, 262, 604, 602)
@@ -77,12 +78,16 @@ const RESULT_REASON := {
 }
 
 const BattleSpineActor := preload("res://scenes/ui/battle_spine_actor.gd")
+const BalanceLoader := preload("res://scripts/data/balance_loader.gd")
 
 var _ground: Node2D
 var _body_layers: Dictionary = {}
 # 空值记录本单位加载失败，避免后续帧重复创建。
 var _spine_actors: Dictionary = {}
 var _pending_attacks: Dictionary = {}
+# 正式场可直接传入本场角色表；独立显示同样有客户端副本作为默认。
+@onready var role_rows := BalanceLoader.load_classes()
+var debug_spines: Dictionary[int, Dictionary] = {}
 var _snap: Dictionary = {}
 var _by_id: Dictionary = {}
 var _hud: Dictionary = {}
@@ -311,7 +316,7 @@ func record_basic_attack(source_id: int, _target_id: int, kind: String, facing: 
 		_pending_attacks[source_id] = {"facing": facing, "seq": seq, "interval": interval}
 
 
-## 本体按同一组脚点顺序绘制，倒地占位在存活本体之后方。
+## 本体按同一组脚点排序。友方的临时 Spine 参数按单位 ID 取用。
 func _update_bodies(delta: float) -> void:
 	for id: int in _body_layers.keys():
 		if not _by_id.has(id):
@@ -343,12 +348,13 @@ func _update_bodies(delta: float) -> void:
 		if finished or not unit["alive"]:
 			_drop_spine(id)
 		elif unit["side"] == "ally":
+			var spine: Dictionary = debug_spines.get(id, role_rows.get(unit["kind"], {}).get("spine", {}))
 			if not _spine_actors.has(id):
 				var candidate := BattleSpineActor.new()
-				_spine_actors[id] = candidate if candidate.attach(body, unit["kind"]) else null
+				_spine_actors[id] = candidate if candidate.attach(body, spine) else null
 			var actor: BattleSpineActor = _spine_actors[id]
 			if actor != null:
-				actor.advance(unit, _pending_attacks.get(id, {}), delta, paused)
+				actor.advance(unit, _pending_attacks.get(id, {}), delta, paused, spine)
 		body.queue_redraw()
 	# 暂停帧可保留最后一次未消费的起手，继续时再检查单位是否仍在场。
 	if not paused or finished:

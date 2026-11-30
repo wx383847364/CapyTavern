@@ -1,56 +1,50 @@
 extends RefCounted
 ## 大厅与战斗共用骨架和图集，每次创建独立的节点、皮肤状态与动画轨道。
 
-const ASSET := "res://assets/art/characters/party_spine/party"
 # 骨架原点在脚底，约 900 源像素的站姿适配既有角色占位尺寸。
 const SOURCE_HEIGHT := 900.0
-const ATTACKS := {
-	"warrior": "attack",
-	"mage": "attack_mage",
-	"priest": "attack_priest",
-	"rogue": "attack_rogue",
-}
-
-static var _loaded := false
-static var _data: Resource
+# 单次运行内，同一前缀只尝试加载一次；节点和皮肤状态仍按角色实例创建。
+static var _data_by_path: Dictionary[String, Resource] = {}
 
 
-## 按职业键设置独立实例的皮肤和初始姿势。返回空时由调用方保留原本体。
-static func create(class_id: String) -> Node2D:
-	if not ATTACKS.has(class_id):
+## 按角色行建立独立皮肤和动画轨道。资源、皮肤或动作缺失时由调用方绘制占位。
+static func create(spine: Dictionary) -> Node2D:
+	var path := String(spine.get("asset_path", ""))
+	var skin := String(spine.get("skin", ""))
+	var attack := String(spine.get("attack_animation", ""))
+	if path.is_empty() or skin.is_empty() or attack.is_empty():
 		return null
-	if not _loaded:
-		_loaded = true
-		_data = _load_data()
-	if _data == null or _data.call("find_skin", class_id) == null or _data.call("find_animation", ATTACKS[class_id]) == null:
+	if not _data_by_path.has(path):
+		_data_by_path[path] = _load_data(path)
+	var data: Resource = _data_by_path[path]
+	if data == null or data.call("find_skin", skin) == null or data.call("find_animation", attack) == null:
 		return null
 	var sprite := ClassDB.instantiate(&"SpineSprite") as Node2D
 	if sprite == null:
 		return null
 	sprite.call("set_update_mode", ClassDB.class_get_integer_constant(&"SpineConstant", &"UpdateMode_Manual"))
-	sprite.call("set_skeleton_data_res", _data)
+	sprite.call("set_skeleton_data_res", data)
 	var skeleton: Object = sprite.call("get_skeleton")
 	if skeleton == null or sprite.call("get_animation_state") == null:
 		sprite.free()
 		return null
-	skeleton.call("set_skin_by_name", class_id)
+	skeleton.call("set_skin_by_name", skin)
 	skeleton.call("set_to_setup_pose")
 	return sprite
 
 
-## 每次运行只尝试读一次共享资源。两页图集及公共动作必须齐备。
-static func _load_data() -> Resource:
+## 读取同前缀的骨架和图集；贴图名称及页数由图集决定，任一页缺失即回退。
+static func _load_data(path: String) -> Resource:
 	if not ClassDB.class_exists(&"SpineSprite") or not ClassDB.class_exists(&"SpineSkeletonDataResource"):
 		return null
-	for suffix in [".atlas", ".spine-json", ".png", "_2.png"]:
-		if not ResourceLoader.exists(ASSET + suffix):
-			return null
-	var atlas := ResourceLoader.load(ASSET + ".atlas")
-	var skeleton_file := ResourceLoader.load(ASSET + ".spine-json")
+	if not ResourceLoader.exists(path + ".atlas") or not ResourceLoader.exists(path + ".spine-json"):
+		return null
+	var atlas := ResourceLoader.load(path + ".atlas")
+	var skeleton_file := ResourceLoader.load(path + ".spine-json")
 	if atlas == null or skeleton_file == null:
 		return null
 	var textures: Array = atlas.call("get_textures")
-	if textures.size() != 2 or textures.has(null):
+	if textures.is_empty() or textures.has(null):
 		return null
 	var data := ClassDB.instantiate(&"SpineSkeletonDataResource") as Resource
 	data.call("set_atlas_res", atlas)

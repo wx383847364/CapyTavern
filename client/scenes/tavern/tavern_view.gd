@@ -163,8 +163,9 @@ func _text(pos: Vector2, text: String, size: int, color: Color, width: float = -
 	draw_string(_font, pos, text, align, width, size, color)
 
 
-## 按队长职业替换实例，只有身份变化才尝试加载。动画脚点与遮挡计算用同一帧位置。
+## 按队长职业替换实例，动画与遮挡共用显示脚点；缩放只作用于 Spine。
 func _update_captain_spine(class_id: String, walking: bool, delta: float) -> void:
+	var spine: Dictionary = _snapshot.get("spine", {})
 	if class_id != _captain_class:
 		if _captain_spine != null:
 			# 换队长当帧只显示新本体，旧节点留到帧末释放。
@@ -172,7 +173,7 @@ func _update_captain_spine(class_id: String, walking: bool, delta: float) -> voi
 			_captain_spine.queue_free()
 		_captain_class = class_id
 		_captain_animation = ""
-		_captain_spine = CharacterSpine.create(class_id)
+		_captain_spine = CharacterSpine.create(spine)
 		if _captain_spine != null:
 			_captain_spine.show_behind_parent = true
 			add_child(_captain_spine)
@@ -183,7 +184,7 @@ func _update_captain_spine(class_id: String, walking: bool, delta: float) -> voi
 	if not is_zero_approx(horizontal):
 		_captain_facing = 1 if horizontal > 0.0 else -1
 	_captain_spine.position = _snapshot["pos"]
-	_captain_spine.scale = Vector2.ONE * (_captain_radius * 2.0 / CharacterSpine.SOURCE_HEIGHT)
+	_captain_spine.scale = Vector2.ONE * (_captain_radius * 2.0 / CharacterSpine.SOURCE_HEIGHT * float(spine.get("scale", 1.0)))
 	_captain_spine.call("get_skeleton").call("set_scale_x", float(_captain_facing))
 	var animation := "walk" if walking else "idle"
 	if animation != _captain_animation:
@@ -191,7 +192,9 @@ func _update_captain_spine(class_id: String, walking: bool, delta: float) -> voi
 		_captain_animation = animation
 		# 动作首帧先应用姿势，避免队长切换时闪过默认皮肤或上个动作。
 		delta = 0.0
-	_captain_spine.call("update_skeleton", delta)
+	# 只调 walk，idle 随原渲染时间推进。
+	var rate := float(spine.get("run_speed", 1.0)) if walking else 1.0
+	_captain_spine.call("update_skeleton", delta * rate)
 
 
 ## 地板、路径和角色后方的物件依序画在地面画布。
