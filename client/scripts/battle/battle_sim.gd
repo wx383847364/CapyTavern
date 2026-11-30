@@ -27,6 +27,9 @@ class Unit:
 	var hp: float = 1.0
 	var pos: Vector2 = Vector2.ZERO
 	var motion_revision := 0
+	# 本步确实走过的标记与镜像方向。闪现仍独立使用 motion_revision。
+	var moved_at_step := -1
+	var facing := 1
 	var speed: float = 100.0
 	var alive: bool = true
 	# 普攻（友方 damage / heal；敌方近战）
@@ -105,6 +108,8 @@ var reason: String = ""
 var units: Dictionary = {}
 var _ids: Array[int] = []
 var _next_id: int = 1
+var _motion_step := 0
+var _basic_attack_seq := 0
 ## 真人战斗采用显式指令；自动走查和隔离夹具继续使用既有入口。
 var player_controls: bool = false
 ## 只有真人出征开启队友 AI；同一模拟器的历史自检可独立构造纯规则夹具。
@@ -1506,8 +1511,9 @@ func step(dt: float) -> void:
 		_step_battle(dt)
 
 
-## 固定步先处理状态跳点再接收输入，完成读条前仍可被本步走位打断。
+## 固定步更新主动移动的采样序号，先处理状态跳点再接收输入，读条仍可被走位打断。
 func _step_battle(dt: float) -> void:
+	_motion_step += 1
 	var battle_id := skill_battle_id
 	var queue_epoch := _skill_queue_epoch
 	var commands: Array[Dictionary] = []
@@ -1642,16 +1648,40 @@ func _tick_ally(unit: Unit, dt: float) -> void:
 			_try_attack(unit, current_ally)
 
 
+## 合法友方普攻和自动治疗先发布起手，再按既有顺序结算。
 func _try_attack(unit: Unit, target: Unit) -> void:
 	if time < unit.next_attack_at:
 		return
-	unit.next_attack_at = time + unit.attack_interval * interval_mult(unit)
+	var interval := unit.attack_interval * interval_mult(unit)
+	unit.next_attack_at = time + interval
+	_emit_basic_attack(unit, target, interval)
 	if unit.attack_kind == "heal":
 		_heal(unit, target, unit.attack_damage, "")
 	else:
 		_damage(unit, target, unit.attack_damage, "", true, unit.attack_school)
 		if unit.res_on_attack > 0.0:
 			_change_resource(unit, unit.res_on_attack)
+
+
+## 冻结出手方向与已经生效的冷却，仅通知表现。目标同列时沿用原方向。
+func _emit_basic_attack(unit: Unit, target: Unit, interval: float) -> void:
+	var dx := target.pos.x - unit.pos.x
+	if not is_zero_approx(dx):
+		unit.facing = 1 if dx > 0.0 else -1
+	_basic_attack_seq += 1
+	events.basic_attack_started.emit(unit.id, target.id, unit.attack_kind, unit.facing, _basic_attack_seq, time, interval)
+
+
+## 仅主动移动调用。先按原边界写入位置，贴墙裁到零位移时保留朝向与本步标记。
+func _apply_active_move(unit: Unit, dest: Vector2) -> void:
+	var next := _clamp_feet(unit, dest)
+	var delta := next - unit.pos
+	unit.pos = next
+	if delta == Vector2.ZERO:
+		return
+	unit.moved_at_step = _motion_step
+	if not is_zero_approx(delta.x):
+		unit.facing = 1 if delta.x > 0.0 else -1
 
 
 ## 逐步走向目标，场地只限制脚点占地。
@@ -1661,7 +1691,7 @@ func _move_toward(unit: Unit, dest: Vector2, dt: float, stop_dist: float) -> boo
 	if dist <= stop_dist:
 		return true
 	var travel := minf(unit.speed * dt, dist - stop_dist)
-	unit.pos = _clamp_feet(unit, unit.pos + delta / dist * travel)
+	_apply_active_move(unit, unit.pos + delta / dist * travel)
 	return dist - travel <= stop_dist + 0.001
 
 
@@ -1669,7 +1699,7 @@ func _move_toward(unit: Unit, dest: Vector2, dt: float, stop_dist: float) -> boo
 func _move_in_direction(unit: Unit, dt: float) -> void:
 	if not unit.controllable or unit.statuses.has("frozen") or unit.statuses.has("ice_block"):
 		return
-	unit.pos = _clamp_feet(unit, unit.pos + unit.move_direction * unit.speed * dt)
+	_apply_active_move(unit, unit.pos + unit.move_direction * unit.speed * dt)
 
 
 ## 所有移动和分离共享同一个脚点边界。
@@ -1708,7 +1738,7 @@ func _enemy_target(unit: Unit) -> Unit:
 	return _nearest(unit.pos, "ally")
 
 
-## 冻结暂停敌人的移动、攻击和读条；正常施法仍锁定最初的对象。
+## 冻结暂停敌人的移动、攻击和读条；只有实际近战出手才发布普攻起手。
 func _tick_enemy(unit: Unit, dt: float) -> void:
 	if unit.statuses.has("frozen"):
 		return
@@ -1729,6 +1759,7 @@ func _tick_enemy(unit: Unit, dt: float) -> void:
 		if distance <= unit.attack_range:
 			if time >= unit.next_attack_at:
 				unit.next_attack_at = time + unit.attack_interval
+				_emit_basic_attack(unit, target, unit.attack_interval)
 				_damage(unit, target, unit.attack_damage * unit.dmg_scale, "", false, unit.attack_school)
 		else:
 			_move_toward(unit, target.pos, dt, unit.attack_range * 0.9)
@@ -1885,6 +1916,9 @@ func snapshot(skill_validation: bool = false) -> Dictionary:
 			"id": unit.id, "side": unit.side, "slot": unit.slot, "kind": unit.kind,
 			"name": unit.display_name, "color": unit.color_hex, "radius": unit.radius,
 			"pos": unit.pos, "hp": hp_view, "max_hp": max_hp_view, "alive": unit.alive,
+			"motion": {"seq": _motion_step,
+				"moving": unit.alive and not finished and unit.moved_at_step == _motion_step,
+				"facing": unit.facing},
 			"res_kind": unit.res_kind, "res": unit.res, "res_max": unit.res_max,
 			"target_id": unit.target_id, "order_kind": unit.order_kind, "order_pos": unit.order_pos,
 			"statuses": unit.statuses.keys(), "cast": cast_view, "attack_kind": unit.attack_kind,
@@ -1916,7 +1950,7 @@ func snapshot(skill_validation: bool = false) -> Dictionary:
 		"finished": finished, "result": result, "reason": reason,
 		"arena": _arena, "units": unit_list, "skills": skill_map,
 		"projectiles": _snapshot_projectiles(),
-		# 新标记仅在显式模式存在；默认快照字段和旧调用语义保持。
+		# 技能模式标记仅在显式模式存在。
 	}.merged({"skill_validation": true} if skill_validation else {}).merged(
 		{"skill_formal": true, "skill_full_input": true} if formal_skill_sortie else {}).duplicate(true)
 

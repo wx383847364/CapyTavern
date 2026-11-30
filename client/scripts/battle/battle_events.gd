@@ -14,6 +14,8 @@ signal cast_resolved(result)
 signal ai_skill_cast(unit_id, skill_id, target_id)
 ## 圆形避让开始或结束，每次状态切换只记录一次。
 signal ai_evade(unit_id, active)
+## 实际普攻起手的瞬时表现通知，直接发信号，保留原日志序列。
+signal basic_attack_started(source_id, target_id, kind, facing, seq, at, interval)
 signal damage_dealt(source_id, target_id, amount, skill_id, is_crit, hp_after)
 signal heal_done(source_id, target_id, amount, effective, skill_id, hp_after)
 ## 表现专用的实际生命变化，保留浮点实得，沿用原战斗日志格式。

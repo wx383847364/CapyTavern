@@ -1,6 +1,7 @@
 extends Node2D
 ## 酒馆按布局分层，队长用显示帧的脚点与物件接地点或接地折线比较。
 
+const CharacterSpine := preload("res://scripts/character_spine.gd")
 const TavernLayout := preload("res://scripts/data/tavern_layout.gd")
 const OBJECT_NAMES := {"recruit": "招募伙伴", "prepare": "队伍整备", "sortie": "出征准备"}
 const REASON_TEXT := {
@@ -23,6 +24,19 @@ var _class_colors: Dictionary = {}
 var _snapshot: Dictionary = {}
 var _toast: String = ""
 var _members: int = 0
+var _ground: Node2D
+var _captain_spine: Node2D
+var _captain_class := ""
+var _captain_animation := ""
+var _captain_facing := 1
+
+
+## 将地面和后排物件置于角色后方，父节点继续绘制角色前方的遮挡和文本。
+func _ready() -> void:
+	_ground = Node2D.new()
+	_ground.show_behind_parent = true
+	_ground.draw.connect(_draw_ground)
+	add_child(_ground)
 
 
 ## 加载原尺寸图层和落地贴图。透明像素用于点击遮挡检测，图片仅在初始化时读取。
@@ -42,6 +56,7 @@ func configure(layout: Dictionary, class_colors: Dictionary) -> void:
 		return a["y"] < b["y"] if a["y"] != b["y"] else a["id"] < b["id"])
 	_behind_captain.assign(_scenery)
 	_in_front_of_captain.assign(_foreground)
+	_ground.queue_redraw()
 	queue_redraw()
 
 
@@ -89,7 +104,7 @@ func _sort_y(item: Dictionary, feet_x: float) -> float:
 
 
 ## 按本帧接地点划分角色前后物件，绘制、命中和全遮挡提示共享结果。
-func render(snapshot: Dictionary, toast: String, members: int) -> void:
+func render(snapshot: Dictionary, toast: String, members: int, delta: float = 0.0, walking: bool = false) -> void:
 	_snapshot = snapshot
 	_toast = toast
 	_members = members
@@ -121,6 +136,8 @@ func render(snapshot: Dictionary, toast: String, members: int) -> void:
 	_in_front_of_captain.append_array(_foreground)
 	if has_captain:
 		_captain_fully_covered = _covers_captain(_captain_center())
+	_update_captain_spine(String(snapshot["class_id"]) if has_captain else "", walking, delta)
+	_ground.queue_redraw()
 	queue_redraw()
 
 
@@ -146,17 +163,53 @@ func _text(pos: Vector2, text: String, size: int, color: Color, width: float = -
 	draw_string(_font, pos, text, align, width, size, color)
 
 
-## 地板和路径在最下方，角色和名字一起参与遮挡，交互名称及提示绘制在世界画面之上。
-func _draw() -> void:
+## 按队长职业替换实例，只有身份变化才尝试加载。动画脚点与遮挡计算用同一帧位置。
+func _update_captain_spine(class_id: String, walking: bool, delta: float) -> void:
+	if class_id != _captain_class:
+		if _captain_spine != null:
+			# 换队长当帧只显示新本体，旧节点留到帧末释放。
+			_captain_spine.hide()
+			_captain_spine.queue_free()
+		_captain_class = class_id
+		_captain_animation = ""
+		_captain_spine = CharacterSpine.create(class_id)
+		if _captain_spine != null:
+			_captain_spine.show_behind_parent = true
+			add_child(_captain_spine)
+	if _captain_spine == null:
+		return
+	var horizontal := cos(float(_snapshot["facing"]))
+	# 纯上下移动时沿用上次横向朝向，避免竖向角度误差造成翻转。
+	if not is_zero_approx(horizontal):
+		_captain_facing = 1 if horizontal > 0.0 else -1
+	_captain_spine.position = _snapshot["pos"]
+	_captain_spine.scale = Vector2.ONE * (_captain_radius * 2.0 / CharacterSpine.SOURCE_HEIGHT)
+	_captain_spine.call("get_skeleton").call("set_scale_x", float(_captain_facing))
+	var animation := "walk" if walking else "idle"
+	if animation != _captain_animation:
+		_captain_spine.call("get_animation_state").call("set_animation", animation, true, 0)
+		_captain_animation = animation
+		# 动作首帧先应用姿势，避免队长切换时闪过默认皮肤或上个动作。
+		delta = 0.0
+	_captain_spine.call("update_skeleton", delta)
+
+
+## 地板、路径和角色后方的物件依序画在地面画布。
+func _draw_ground() -> void:
 	for layer in _background:
-		draw_texture(layer["texture"], layer["position"])
-	var has_captain := bool(_snapshot.get("has_captain", false))
-	if has_captain:
+		_ground.draw_texture(layer["texture"], layer["position"])
+	if bool(_snapshot.get("has_captain", false)):
 		_draw_captain_path(_snapshot["pos"])
 	for item in _behind_captain:
-		draw_texture(item["texture"], (item["rect"] as Rect2).position)
+		_ground.draw_texture(item["texture"], (item["rect"] as Rect2).position)
+
+
+## 原占位和队长名牌仍参与前景遮挡，交互名称及提示绘制在世界画面之上。
+func _draw() -> void:
+	var has_captain := bool(_snapshot.get("has_captain", false))
 	if has_captain:
-		_draw_captain()
+		if _captain_spine == null:
+			_draw_captain()
 		if not _captain_fully_covered:
 			_text(_captain_center() + Vector2(-60, -_captain_radius - 10), "队长", 16, Color.WHITE, 120.0, HORIZONTAL_ALIGNMENT_CENTER)
 	for item in _in_front_of_captain:
@@ -208,10 +261,10 @@ func _draw_captain_path(feet: Vector2) -> void:
 	var path: Array = _snapshot["path"]
 	var last := feet
 	for index in range(int(_snapshot["path_index"]), path.size()):
-		draw_line(last, path[index], Color(1, 1, 1, 0.35), 2.0)
+		_ground.draw_line(last, path[index], Color(1, 1, 1, 0.35), 2.0)
 		last = path[index]
-	draw_arc(destination, 14.0, 0.0, TAU, 24, Color(1, 0.9, 0.4, 0.9), 3.0)
-	draw_circle(destination, 3.0, Color(1, 0.9, 0.4, 0.9))
+	_ground.draw_arc(destination, 14.0, 0.0, TAU, 24, Color(1, 0.9, 0.4, 0.9), 3.0)
+	_ground.draw_circle(destination, 3.0, Color(1, 0.9, 0.4, 0.9))
 
 
 ## 灰盒圆形的下缘落在脚点，绘制和可见本体点击使用同一圆心。

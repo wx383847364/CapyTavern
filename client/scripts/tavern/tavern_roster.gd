@@ -5,6 +5,7 @@ extends RefCounted
 ## 不新增存档字段；槽位 id、物品 id 沿用 P2。
 
 const SaveService := preload("res://scripts/data/save_service.gd")
+const BattleConfig := preload("res://scripts/battle/battle_config.gd")
 const BalanceLoader := preload("res://scripts/data/balance_loader.gd")
 
 const PARAM_LABEL := {"cost": "消耗", "cooldown": "冷却", "damage": "伤害", "heal": "治疗量", "radius": "范围", "duration": "持续时间"}
@@ -189,25 +190,121 @@ func equip_view(class_id: String) -> Array:
 	return out
 
 
-## 对比预览：不改任何数据，只算换上后的套装件数变化。
+## 背包只投影全队未穿戴的持有装备；整理只改变返回顺序，不改存档。
+func inventory_view(sorted: bool = false) -> Array[Dictionary]:
+	var worn := {}
+	for equipment: Dictionary in (service.state["equips"] as Dictionary).values():
+		for item_id: String in equipment.values():
+			worn[item_id] = true
+	var out: Array[Dictionary] = []
+	for item_id: String in service.state["ownedItems"]:
+		if worn.has(item_id):
+			continue
+		var row := service.table.item(item_id)
+		if not row.is_empty():
+			out.append(_item_view(row))
+	if sorted:
+		out.sort_custom(_inventory_less)
+	return out
+
+
+## 整理使用配表已有职业、槽位顺序，再按唯一物品 ID 排序。
+func _inventory_less(a: Dictionary, b: Dictionary) -> bool:
+	if a["class_id"] != b["class_id"]:
+		return service.table.class_ids.find(a["class_id"]) < service.table.class_ids.find(b["class_id"])
+	if a["slot"] != b["slot"]:
+		return service.table.slots.find(a["slot"]) < service.table.slots.find(b["slot"])
+	return String(a["id"]) < String(b["id"])
+
+
+## 返回装备名、来源和套装信息供背包与比较共用，空槽也有一致的显示。
+func _item_view(row: Dictionary, equipped: bool = false) -> Dictionary:
+	var id := String(row.get("id", ""))
+	var set_info: Dictionary = service.table.sets.get(row.get("set_id"), {})
+	return {
+		"id": id, "name": item_name(id), "class_id": row.get("class_id", ""), "slot": row.get("slot", ""),
+		"source": "战利品" if row.get("source") == "reward" else ("初始装备" if not id.is_empty() else "—"),
+		"set_name": set_info.get("name", ""), "equipped": equipped,
+	}
+
+
+## 使用与出征相同的正式槽位规则；混编寒霜仍显示已保存的寒霜技能。
+func display_spec(class_id: String, specs: Array, slot: int, mage_spec: String) -> String:
+	if slot >= 0 and slot < specs.size():
+		return String(specs[slot])
+	return mage_spec if class_id == "mage" and mage_spec == BattleConfig.MAGE_FROST else ""
+
+
+## 返回当前阵容实际适用的套装收益，旧阵容直接读取修正表。
+func set_effect(class_id: String, spec_id: String) -> String:
+	match spec_id:
+		BattleConfig.MAGE_FROST:
+			return "寒霜不适用烈焰两件套"
+		"mage.fire":
+			return "烈焰 Q 原始伤害 +5%"
+		"priest.holy":
+			return "神圣 Q 原始治疗量 +5%"
+	var lines := PackedStringArray()
+	for row: Dictionary in service.table.modifier_rows(class_id, "set"):
+		var param := String(row["param"])
+		var skill: Dictionary = _base["skills"].get(String(row["skill_id"]), {})
+		var value := float(row["value"])
+		var amount := "+%d%%" % roundi(value * 100.0) if row["op"] == "add_pct" else "+%s 秒" % str(value)
+		lines.append("%s %s %s" % [skill.get("name", row["skill_id"]), PARAM_LABEL.get(param, param), amount])
+	return "、".join(lines)
+
+
+## 点选与拖放共同验证目标成员、真实槽位、持有状态和未穿戴状态。
+func can_preview(class_id: String, item_id: String, slot_id: String) -> bool:
+	var row := service.table.item(item_id)
+	if not service.is_recruited(class_id) or row.is_empty() or row["class_id"] != class_id or row["slot"] != slot_id:
+		return false
+	var worn: Dictionary = service.state["equips"].get(class_id, {})
+	return (service.state["ownedItems"] as Array).has(item_id) and worn.get(slot_id, "") != item_id
+
+
+## 只读比较也可供数据层检查未领取装备；交互和保存另外校验持有、已穿与槽位。
 func preview(class_id: String, item_id: String) -> Dictionary:
 	var row := service.table.item(item_id)
-	if row.is_empty():
+	var slot_id := String(row.get("slot", ""))
+	if not service.is_recruited(class_id) or row.get("class_id") != class_id:
 		return {}
-	var slot_id := String(row["slot"])
-	var worn: Dictionary = ((service.state["equips"] as Dictionary).get(class_id, {}) as Dictionary).duplicate()
+	var worn: Dictionary = service.state["equips"].get(class_id, {})
 	var before := set_status(class_id)
 	var old_id := str(worn.get(slot_id, ""))
+	var set_id: Variant = before["set_id"]
 	var after_count := int(before["have"])
-	if old_id != "" and not service.table.item(old_id).is_empty() and service.table.item(old_id).get("set_id") != null and str(service.table.item(old_id)["set_id"]) == str(before["set_id"]):
+	if service.table.item(old_id).get("set_id") == set_id:
 		after_count -= 1
-	if row.get("set_id") != null and str(row["set_id"]) == str(before["set_id"]) and str(before["set_id"]) != "":
+	if row.get("set_id") == set_id:
 		after_count += 1
 	var need := int(before["need"])
+	var mage_spec := service.mage_spec()
+	var spec_id := display_spec(class_id, BattleConfig.formal_specs(service.battle_slots(), mage_spec), service.slot_of(class_id), mage_spec)
+	var effect := set_effect(class_id, spec_id)
 	var line := "%s → %s" % [item_name(old_id), String(row["name"])]
 	if need > 0:
-		line += "；套装 %d/%d → %d/%d%s" % [int(before["have"]), need, after_count, need, "（生效）" if after_count >= need else ""]
-	return {"slot_name": slot_name(slot_id), "text": line, "set_after": after_count, "set_need": need}
+		line += "；套装 %d/%d → %d/%d" % [int(before["have"]), need, after_count, need]
+		if not effect.is_empty():
+			line += "；%s" % effect
+			if spec_id != BattleConfig.MAGE_FROST:
+				line += "（%s → %s）" % ["生效" if before["have"] >= need else "未生效", "生效" if after_count >= need else "未生效"]
+	return {
+		"class_id": class_id, "slot": slot_id, "slot_name": slot_name(slot_id),
+		"current": _item_view(service.table.item(old_id), true), "item": _item_view(row),
+		"text": line, "set_after": after_count, "set_need": need,
+		"talent": talent_of(class_id), "spec": spec_id,
+	}
+
+
+## 用同一只读快照复核过期预览，再调用一次现有存档事务。
+func equip_preview(comparison: Dictionary) -> Dictionary:
+	if comparison.is_empty():
+		return {"ok": false, "reason": "stale_preview"}
+	if not can_preview(comparison["class_id"], comparison["item"]["id"], comparison["slot"]) \
+		or comparison != preview(comparison["class_id"], comparison["item"]["id"]):
+		return {"ok": false, "reason": "stale_preview"}
+	return service.equip(comparison["class_id"], comparison["item"]["id"])
 
 
 # ── 天赋 ──

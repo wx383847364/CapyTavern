@@ -365,7 +365,7 @@ func _run() -> void:
 	SortieSession.args_override = PackedStringArray(["--seed=7"])
 	if not (await _recruit(2)):
 		return
-	if not (await _click("party_slot_2")) or not (await _click("set_captain")) or not (await _click("panel_close")):
+	if not (await _click("party_slot_2")) or not (await _click("set_captain")) or not (await _click("role_close")):
 		return
 	var sel_before := _dump("M00_save_before")
 	if not _require("队长是盗贼（槽位 2）", sel_before.has_all(["captainSlot", "selectedSlot", "ownedItems"]) and int(sel_before["captainSlot"]) == 1):
@@ -459,7 +459,7 @@ func _frost_sortie_walk(classes: Array) -> bool:
 		await _fresh_tavern(true)
 		if not _require(tag + " 重进酒馆恢复寒霜", _scene.service.mage_spec() == "mage.frost"):
 			return false
-	elif not (await _click("panel_close")):
+	elif not (await _click("role_close")):
 		return false
 	if not (await _open_sortie()):
 		return false

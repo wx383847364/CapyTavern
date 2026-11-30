@@ -70,13 +70,14 @@ func _initialize() -> void:
 	_s1b4_tree_cases.call_deferred()
 
 
-## 执行战斗机制回归，覆盖共用方向输入、寒霜和手动超距接近。
+## 执行战斗机制回归，覆盖主动位移、普攻起手与原有结算路径。
 func _run_all() -> void:
 	_full_battles()
 	_invalid_skills()
 	_selection_rules()
 	_command_rules()
 	_direction_cases()
+	_p5_spine_events()
 	_interrupt_and_status()
 	_determinism()
 	_player_control_cases()
@@ -93,6 +94,93 @@ func _run_all() -> void:
 	for primary_index: int in [0, 2, 3]:
 		_player_whirlwind_case(primary_index, false)
 	_player_whirlwind_case(0, true)
+
+
+## 验证动画输入来自实际固定步和既有普攻入口，模拟夹具不加载 Spine。
+func _p5_spine_events() -> void:
+	var fixture := _make(["warrior", "mage", "", ""], 61142)
+	var sim: BattleSim = fixture.sim
+	var events: BattleEvents = fixture.events
+	var actor := sim.slot_unit(0)
+	var mage := sim.slot_unit(1)
+	var enemies := sim.living("enemy")
+	var first := enemies[0]
+	sim.player_controls = true
+	sim.set_controlled_actor(actor.id)
+	for enemy in enemies:
+		enemy.speed = 0.0
+		enemy.attack_range = 0.0
+		enemy.spell = {}
+	var starts: Array[Dictionary] = []
+	# 信号必须先于对应伤害，记录当时目标生命与冻结的全部事件参数。
+	var on_start := func(source: int, target: int, kind: String, facing: int, seq: int, at: float, interval: float) -> void:
+		starts.append({"source": source, "target": target, "kind": kind, "facing": facing,
+			"seq": seq, "at": at, "interval": interval, "target_hp": sim.units[target].hp})
+	events.basic_attack_started.connect(on_start)
+	var dt := float(sim.config["tick"])
+	actor.pos = Vector2(sim._foot_bounds(actor).position.x, 500.0)
+	var wall := actor.pos
+	sim.order_direction(actor.id, Vector2.LEFT)
+	sim.step(dt)
+	var motion: Dictionary = sim.snapshot()["units"][0]["motion"]
+	_check("P5 方向命令贴墙裁剪到零时不跑步", actor.pos == wall and not motion["moving"])
+	sim.order_direction(actor.id, Vector2.RIGHT)
+	sim.step(dt)
+	var active: Dictionary = sim.snapshot()["units"][0]["motion"]
+	_check("P5 主动位移才标记跑步并更新步序和朝向", actor.pos.x > wall.x and active["moving"]
+		and active["seq"] > motion["seq"] and active["facing"] == 1)
+	sim.set_paused(true)
+	sim.step(dt)
+	_check("P5 暂停冻结实际运动采样", sim.snapshot()["units"][0]["motion"] == active)
+	sim.set_paused(false)
+	# 故意重叠触发原碰撞分离，同时给未主动移动的法师安置闪现落点。
+	first.pos = actor.pos + Vector2(1, 0)
+	var pushed_from := actor.pos
+	sim._apply_effect(mage, null, "mage.frost.blink", {"kind": "blink"}, {"point": Vector2(500, 520)}, [])
+	sim.step(dt)
+	var stopped: Dictionary = sim.snapshot()["units"][0]["motion"]
+	_check("P5 分离推挤和闪现都不标记为跑步", actor.pos != pushed_from and not stopped["moving"]
+		and mage.motion_revision == 1 and not sim.snapshot()["units"][1]["motion"]["moving"])
+
+	actor.pos = Vector2(600, 550)
+	first.pos = actor.pos - Vector2(actor.attack_range + actor.speed * dt * 2.0, 0)
+	sim.issue_player_target(actor, first)
+	sim.step(dt)
+	_check("P5 超距追击时先走位，输入和距离外都无普攻事件",
+		starts.is_empty() and sim.snapshot()["units"][0]["motion"]["moving"])
+	# 下一步即可迈入射程，同时击杀。有效间隔包含现有状态倍率。
+	first.pos = actor.pos - Vector2(actor.attack_range + actor.speed * dt * 0.5, 0)
+	first.hp = 1.0
+	actor.statuses["p5_fixture_interval"] = {"until": sim.time + 100.0, "interval_mult": 1.25}
+	sim.step(dt)
+	var shot: Dictionary = starts[0] if starts.size() == 1 else {}
+	_check("P5 进射程同一步先起手，之后才结算击杀", not first.alive and shot.get("target_hp") == 1.0
+		and shot.get("source") == actor.id and shot.get("target") == first.id and shot.get("kind") == "damage"
+		and shot.get("facing") == -1 and shot.get("at") == sim.time and sim.snapshot()["units"][0]["motion"]["moving"])
+	_check("P5 起手携带有效冷却并保留旧战斗日志",
+		is_equal_approx(float(shot.get("interval", 0.0)), actor.attack_interval * 1.25)
+		and is_equal_approx(actor.next_attack_at, sim.time + actor.attack_interval * 1.25)
+		and not "\n".join(events.lines).contains("basic_attack_started"))
+
+	# 交给同一场的队友 AI，关掉夹具内职业技干扰。冷却未到的一步不能重复起手。
+	var next := sim.living("enemy")[0]
+	next.pos = actor.pos + Vector2(actor.attack_range * 0.75, 0.0)
+	sim.ally_ai_enabled = true
+	sim.set_controlled_actor(mage.id)
+	sim._ai_open_target = next.id
+	actor.ai_personal_order = true
+	actor.auto_target_id = next.id
+	actor.gcd_until = sim.time + 100.0
+	sim.step(dt)
+	_check("P5 冷却中不会重发起手", starts.size() == 1)
+	actor.next_attack_at = sim.time
+	sim.step(dt)
+	var ai_shot: Dictionary = starts[1] if starts.size() == 2 else {}
+	_check("P5 队友 AI 共用起手入口并取得更大的唯一序号",
+		ai_shot.get("source") == actor.id and ai_shot.get("target") == next.id
+		and ai_shot.get("facing") == 1 and int(ai_shot.get("seq", 0)) > int(shot.get("seq", 0)))
+	# 断开捕获模拟器的监听，避免事件总线与模拟器在夹具退出后互相持有。
+	events.basic_attack_started.disconnect(on_start)
 
 
 ## 覆盖截图中本体分开但名称区相交的站位，以及贴身、隐藏和切人。

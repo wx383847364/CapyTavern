@@ -314,7 +314,7 @@ func submit_player_skill(key: String, pointer: Vector2, on_ground: bool) -> bool
 	return press_skill(key, view["aim"])
 
 
-## 旧版左键点可见队友选人，普通地面维持当前命令。
+## 左键可选中存活队友，点地面不产生移动指令。持续走位由方向键或左摇杆输入驱动。
 func on_left_click(world_pos: Vector2, seen_target_id: Variant = null) -> void:
 	if (_skill_input_mode and not _skill_binding_current()) or sim.finished:
 		return

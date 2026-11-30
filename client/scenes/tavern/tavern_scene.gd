@@ -41,6 +41,7 @@ var _toast_until_ms: int = 0
 var _class_colors: Dictionary = {}
 var _loading: bool = false
 var _accept_direction := true
+var _panel_sync_queued := false
 # 私有出征快照随确认生成，失败重试复用，公共 sortie_locked 的字段不变。
 var _formal_lock: Dictionary = {}
 var _formal_prepared: Dictionary = {}
@@ -95,6 +96,8 @@ func _ready() -> void:
 	ui.notice.connect(_toast_text)
 	ui.sortie_confirmed.connect(_on_sortie_confirmed)
 	ui.retry_load_requested.connect(_load_battle)
+	events.panel_opened.connect(_schedule_panel_sync)
+	events.panel_closed.connect(_schedule_panel_sync)
 	SortieSession.read_args_once()
 	_load_class_colors()
 	_view.call("configure", layout, _class_colors)
@@ -344,7 +347,7 @@ func _process(delta: float) -> void:
 			_motion.record(sim.time, sim.captain_pos, 0, corners)
 	if _motion != null:
 		_display_pos = _motion.local_position(_accumulator)
-	_refresh_view()
+	_refresh_view(delta)
 
 
 ## 窗口失焦停止输入，恢复焦点时仍需重新按方向键或推杆。
@@ -361,8 +364,13 @@ func _can_move_direction() -> bool:
 	return _accept_direction and sim != null and sim.has_captain and sim.panel.is_empty() and not _loading
 
 
-## 游戏场景接收方向时阻止同一个按键再触发界面方向导航。
+## 整备优先处理 Esc，原生拖拽和比较都取消后才释放场景输入。
 func _input(event: InputEvent) -> void:
+	if sim != null and sim.panel == "prepare" and event.is_action_pressed("cancel_layer", false):
+		if not ui.handle_escape():
+			controller.on_escape()
+		get_viewport().set_input_as_handled()
+		return
 	if _can_move_direction() and MovementInput.handles(event):
 		get_viewport().set_input_as_handled()
 
@@ -403,8 +411,9 @@ func _on_left_click(pos: Vector2) -> void:
 func _on_open_requested(kind: String) -> void:
 	TavernEvents.diagnostic("ui_open_requested", {"kind": kind})
 	controller.movement.interrupt()
-	sim.open_panel(kind)
-	var specs := BattleConfig.formal_specs(service.battle_slots(), service.mage_spec()) if kind in ["prepare", "sortie"] else []
+	var result := sim.open_panel(kind)
+	ui.sync(sim.panel)
+	var specs := BattleConfig.formal_specs(service.battle_slots(), service.mage_spec()) if result.get("changed", false) and kind in ["prepare", "sortie"] else []
 	if specs.is_empty():
 		_refresh_view()
 	else:
@@ -417,12 +426,15 @@ func _on_open_requested(kind: String) -> void:
 func _on_close_requested() -> void:
 	TavernEvents.diagnostic("ui_close_requested", {"kind": sim.panel})
 	sim.close_panel()
+	ui.sync(sim.panel)
 	_refresh_view()
 	TavernEvents.diagnostic("ui_panel_response", {"kind": sim.panel})
 
 
+## 成功事务更新队长形象，并通知界面刷新涉及的视图。
 func _on_party_changed() -> void:
 	refresh_party()
+	_refresh_view()
 	ui.mark_dirty()
 
 
@@ -436,23 +448,41 @@ func _show_result(result: Dictionary) -> void:
 
 
 ## 输入和面板刷新复用这一帧的位置；新队长在自己的出生点建立基线。
-func _refresh_view() -> void:
+func _refresh_view(delta: float = 0.0) -> void:
 	if _stepping:
 		return
 	if Time.get_ticks_msec() > _toast_until_ms:
 		_toast = ""
 	var snapshot := sim.snapshot()
+	var walking := false
 	if sim.has_captain:
 		if _motion == null or _motion.generation != sim.captain_generation:
 			_motion = MotionTrack.new(sim.get_instance_id(), sim.captain_generation, 0)
 			_motion.record(sim.time, sim.captain_pos, 0)
 			_display_pos = sim.captain_pos
 		snapshot["pos"] = _display_pos
+		# 显示轨迹最后一步涵盖点地、方向键及摇杆，贴墙未迈步时保持待机。
+		if snapshot["panel"] == "" and _motion.samples.size() == 2:
+			var previous: Vector2 = _motion.samples[0]["pos"]
+			walking = not previous.is_equal_approx(_motion.samples[1]["pos"])
 	else:
 		_motion = null
-	_view.call("render", snapshot, _toast, service.members().size() if service != null else 0)
-	if ui != null:
-		ui.sync(String(snapshot.get("panel", "")))
+	_view.call("render", snapshot, _toast, service.members().size() if service != null else 0, delta, walking)
+
+
+
+## 原模拟事件可能在固定步内成对发出，延后读取最终面板以合并一次切换。
+func _schedule_panel_sync(_kind: String) -> void:
+	if _panel_sync_queued:
+		return
+	_panel_sync_queued = true
+	_sync_panel.call_deferred()
+
+
+## 同步场景交互发出的面板事件，世界插值沿用原有帧循环。
+func _sync_panel() -> void:
+	_panel_sync_queued = false
+	ui.sync(sim.panel)
 
 
 func _toast_text(text: String, duration_ms: int = 2200) -> void:

@@ -1,10 +1,11 @@
 extends Node
-## 酒馆界面（灰盒控件）：常驻栏（按槽位的队伍栏 + 三个功能按钮）和招募 / 整备 / 出征三个面板。
+## 酒馆界面：常驻队伍与功能栏、招募和出征面板，以及共享整备门禁的角色与背包。
 ## 数据和规则都在 TavernRoster（背后是 P2 的存档服务）；这里只摆控件、把按钮接到 roster 的动作上。
 ## 面板开关走逻辑层（TavernSim）：这里不改 sim，只发信号请求，场景脚本去调 sim.open_panel / close_panel。
 ## 每次改动都是一次存档提交；写失败时数据回到改前，面板顶上出现「未保存，本次修改未生效」和重试。
 
 const TavernRoster := preload("res://scripts/tavern/tavern_roster.gd")
+const TavernLoadoutUi := preload("res://scenes/ui/tavern_loadout_ui.gd")
 const CjkFont := preload("res://scenes/ui/cjk_font.gd")
 const BattleConfig := preload("res://scripts/battle/battle_config.gd")
 const SortieSession := preload("res://scripts/tavern/sortie_session.gd")
@@ -18,7 +19,7 @@ signal sortie_confirmed(roster_list: Array)
 signal retry_load_requested
 
 const PANEL_RECT := Rect2(360, 80, 1200, 860)
-const TITLE := {"recruit": "招募伙伴", "prepare": "整备队伍", "sortie": "准备出征"}
+const TITLE := {"recruit": "招募伙伴", "sortie": "准备出征"}
 const FAIL_TEXT := "未保存，本次修改未生效"
 const FORMAL_TALENT_TEXT := "旧天赋保留选择，本批不生效"
 const FORMAL_SET_TEXT := "两件套仅使各自 Q 的原始伤害或治疗量 +5%"
@@ -27,6 +28,7 @@ const REASON_TEXT := {
 	"no_free_slot": "队伍已满（4/4）",
 	"edge": "已经在边缘，不能再移动",
 	"not_owned": "还没有这件装备",
+	"stale_preview": "装备或角色状态已变，请重新比较",
 	"busy": "正在保存，请稍等",
 	"blocked": "前置检查未通过",
 	"class_complete": "该职业的奖励已经齐了，请换一个职业",
@@ -36,6 +38,11 @@ const BAD := Color("e07a6a")
 const DIM := Color(1, 1, 1, 0.6)
 
 var roster: TavernRoster
+var _layer_root: Control
+var _shared_theme: Theme
+var _column: VBoxContainer
+var _prepare_status: PanelContainer
+var _loadout: TavernLoadoutUi
 var _hud: Control
 var _hud_party: VBoxContainer
 var _backdrop: ColorRect
@@ -45,32 +52,36 @@ var _banner_box: HBoxContainer
 var _body: VBoxContainer
 
 var _kind: String = ""
-var _target: String = ""
-var _prepare_return: String = ""
-var _next_return: String = ""
+var _next_target := ""
+var _next_window := ""
+var _next_return := false
+var _formal_skills_cache: Dictionary = {}
+var _last_party_slots: Array = []
 var _sortie_mode: String = "main"
 var _locked_roster: Array = []
 var _load_state: String = ""
 var _load_reason: String = ""
-var _equip_slot: String = ""
-var _preview_item: String = ""
 var _banner: Dictionary = {}
 var _busy: bool = false
-var _dirty: bool = true
+var _dirty: bool = false
+var _data_changed := true
 
 
+## 初始化共享字体和常驻控件，整备内容首次打开时建立。
 func setup(tavern_roster: TavernRoster) -> void:
 	roster = tavern_roster
-	var theme := Theme.new()
-	theme.default_font = CjkFont.get_font()
-	theme.default_font_size = 20
-	_build_panel_layer(theme)
-	_build_hud_layer(theme)
+	_shared_theme = Theme.new()
+	_shared_theme.default_font = CjkFont.get_font()
+	_shared_theme.default_font_size = 20
+	_build_panel_layer(_shared_theme)
+	_build_hud_layer(_shared_theme)
 	_set_panel_visible(false)
+	mark_dirty()
 
 
 # ── 搭骨架 ──
 
+## 建招募和出征的共用窗口，保存失败栏可在整备时移到双窗上方。
 func _build_panel_layer(theme: Theme) -> void:
 	var layer := CanvasLayer.new()
 	layer.layer = 5
@@ -80,6 +91,7 @@ func _build_panel_layer(theme: Theme) -> void:
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.theme = theme
 	layer.add_child(root)
+	_layer_root = root
 	_backdrop = ColorRect.new()
 	_backdrop.name = "backdrop"
 	_backdrop.color = Color(0, 0, 0, 0.4)
@@ -100,29 +112,37 @@ func _build_panel_layer(theme: Theme) -> void:
 	style.set_content_margin_all(18)
 	_panel.add_theme_stylebox_override("panel", style)
 	root.add_child(_panel)
-	var column := VBoxContainer.new()
-	column.add_theme_constant_override("separation", 8)
-	_panel.add_child(column)
+	_column = VBoxContainer.new()
+	_column.add_theme_constant_override("separation", 8)
+	_panel.add_child(_column)
 	var header := HBoxContainer.new()
-	column.add_child(header)
+	_column.add_child(header)
 	_title = Label.new()
 	_title.add_theme_font_size_override("font_size", 34)
 	_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(_title)
+	# 加载期间屏蔽关闭，避免中断已锁定的出征流程。
 	var close := _button(header, "关闭", func() -> void:
 		if _load_state != "loading":
 			close_requested.emit(), "panel_close")
 	close.custom_minimum_size = Vector2(96, 44)
 	_banner_box = HBoxContainer.new()
 	_banner_box.name = "banner"
-	column.add_child(_banner_box)
+	_column.add_child(_banner_box)
 	_body = VBoxContainer.new()
 	_body.name = "body"
 	_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_body.add_theme_constant_override("separation", 10)
-	column.add_child(_body)
+	_column.add_child(_body)
+	_prepare_status = PanelContainer.new()
+	_prepare_status.position = Vector2(707, 139)
+	_prepare_status.custom_minimum_size = Vector2(506, 48)
+	_prepare_status.visible = false
+	_prepare_status.add_theme_stylebox_override("panel", style)
+	_layer_root.add_child(_prepare_status)
 
 
+## 底栏独立提供角色与背包开关；旧队伍栏仍可直接查看成员。
 func _build_hud_layer(theme: Theme) -> void:
 	var layer := CanvasLayer.new()
 	layer.layer = 10
@@ -143,18 +163,19 @@ func _build_hud_layer(theme: Theme) -> void:
 	_hud.add_child(_hud_party)
 	var bar := HBoxContainer.new()
 	bar.name = "function_bar"
-	bar.position = Vector2(960 - 270, 996)
+	bar.position = Vector2(960 - 358, 996)
 	bar.add_theme_constant_override("separation", 12)
 	_hud.add_child(bar)
-	for pair: Array in [["recruit", "招募伙伴"], ["prepare", "队伍整备"], ["sortie", "出征准备"]]:
+	for pair: Array in [["recruit", "招募伙伴"], ["role", "角色"], ["bag", "背包"], ["sortie", "出征准备"]]:
 		var kind := String(pair[0])
-		var btn := _button(bar, String(pair[1]), func() -> void: _open_from_hud(kind), "hud_" + kind)
+		var btn := _button(bar, String(pair[1]), _open_from_hud.bind(kind), "hud_" + kind)
 		btn.custom_minimum_size = Vector2(170, 56)
 
 
+## 任一顶层面板保留遮罩；整备只显示两个子窗。
 func _set_panel_visible(shown: bool) -> void:
 	_backdrop.visible = shown
-	_panel.visible = shown
+	_panel.visible = shown and _kind != "prepare"
 
 
 # ── 控件小工具 ──
@@ -228,40 +249,56 @@ func find_button(node_name: String) -> Button:
 
 # ── 与场景对接 ──
 
-## 每帧调用：面板种类变了就换内容，数据脏了就重摆。
+## 场景只在顶层面板事件到达时同步；子窗继续共享同一个 prepare。
 func sync(kind: String) -> void:
-	if kind != _kind:
-		_kind = kind
-		_banner = {}
-		_equip_slot = ""
-		_preview_item = ""
-		if kind == "prepare":
-			_prepare_return = _next_return
-		else:
-			_prepare_return = ""
-		_next_return = ""
-		if kind == "sortie":
-			_sortie_mode = "main"
-			_load_state = ""
-		_set_panel_visible(kind != "")
-		_dirty = true
-	if _dirty:
-		_dirty = false
-		_rebuild()
+	if kind == _kind:
+		return
+	if _kind == "prepare":
+		_loadout.leave()
+		_banner_box.reparent(_column, false)
+		_column.move_child(_banner_box, 1)
+		_prepare_status.hide()
+	_kind = kind
+	_banner = {}
+	_load_state = ""
+	if kind == "prepare":
+		_show_loadout()
+	if kind == "sortie":
+		_sortie_mode = "main"
+	_set_panel_visible(not kind.is_empty())
+	_queue_refresh()
 
 
-## Esc 先问这里：有更里面一层就退一层并返回 true，否则交给逻辑层关面板。
+## 双窗独立复用，失败栏沿用原按钮及事务重试逻辑。
+func _show_loadout() -> void:
+	if _loadout == null:
+		_loadout = TavernLoadoutUi.new()
+		_layer_root.add_child(_loadout)
+		_loadout.setup(roster, _shared_theme, _run, _formal_skill_text)
+		_loadout.closed_all.connect(close_requested.emit)
+		_loadout.route_requested.connect(_loadout_route)
+		_loadout.notice.connect(notice.emit)
+		_loadout.comparison_changed.connect(_clear_equip_retry)
+		_loadout.equip_requested.connect(_confirm_equip)
+	_banner_box.reparent(_prepare_status, false)
+	_layer_root.move_child(_prepare_status, -1)
+	_loadout.enter(_next_window, _next_target, _next_return)
+	_next_window = ""
+	_next_target = ""
+	_next_return = false
+
+
+## Esc 先处理整备内层和出征子页，再交现有场景门禁关闭顶层面板。
 func handle_escape() -> bool:
 	if _load_state == "loading":
-		return true  # 加载中不接受任何操作
-	if _load_state == "failed":
-		return false  # 加载失败页：Esc 等于返回酒馆（关面板）
-	if _kind == "prepare" and _prepare_return == "sortie":
-		open_requested.emit("sortie")
 		return true
+	if _load_state == "failed":
+		return false
+	if _kind == "prepare":
+		return _loadout.escape()
 	if _kind == "sortie" and _sortie_mode != "main":
 		_sortie_mode = "main"
-		_dirty = true
+		_queue_refresh()
 		return true
 	return false
 
@@ -270,35 +307,92 @@ func handle_escape() -> bool:
 func set_load_state(state: String, reason: String) -> void:
 	_load_state = state
 	_load_reason = reason
-	_dirty = true
+	_queue_refresh()
 
 
+## 兼容现有单次数据刷新入口；包括事务提交、领奖和验收夹具。
 func mark_dirty() -> void:
+	_data_changed = true
+	_queue_refresh()
+
+
+## 将同一个操作产生的多个通知合并，避免在按钮输入回调内拆它自己的节点。
+func _queue_refresh() -> void:
+	if _dirty:
+		return
 	_dirty = true
+	_flush_refresh.call_deferred()
 
 
+## 仅由面板或数据变化驱动刷新，不挂任何逐帧回调。
+func _flush_refresh() -> void:
+	_dirty = false
+	_rebuild()
+
+
+## 测试和反馈读取失败栏状态。
 func has_failure_banner() -> bool:
 	return not _banner.is_empty()
 
 
+## 底栏可切顶层页面，也可在保留整备门禁时独立开关双窗。
 func _open_from_hud(kind: String) -> void:
 	if _load_state == "loading":
 		return
-	_next_return = ""
+	if kind in ["role", "bag"]:
+		if _kind == "prepare":
+			_loadout.open_window(kind, "", true)
+		else:
+			_next_window = kind
+			open_requested.emit("prepare")
+		return
 	open_requested.emit(kind)
 
 
+## 队伍栏与出征准备共用成员入口，只有出征入口记录返回路径。
 func _open_prepare_for(class_id: String, from_kind: String = "") -> void:
 	if _load_state == "loading":
 		return
-	_target = class_id
-	_next_return = from_kind
-	_dirty = true
+	if _kind == "prepare":
+		_loadout.open_window("role", class_id)
+		return
+	_next_target = class_id
+	_next_window = "role"
+	_next_return = from_kind == "sortie"
 	open_requested.emit("prepare")
+
+
+## 整备内部返回、去招募和去出征都经过原顶层信号。
+func _loadout_route(kind: String) -> void:
+	open_requested.emit(kind)
+
+
+## 比较取消时移除属于它的重试，其他动作的失败栏沿用原生命周期。
+func _clear_equip_retry() -> void:
+	if _banner.get("equip", false):
+		_banner = {}
+		_queue_refresh()
+
+
+## 确认和重试共用同一快照，过期时停止重试并要求重新比较。
+func _confirm_equip(comparison: Dictionary) -> void:
+	var action := _apply_equip.bind(comparison)
+	var result := _run(action, "已装备 " + String(comparison["item"]["name"]))
+	if result.get("reason") == "write_failed":
+		_banner["equip"] = true
+
+
+## 写失败保留比较窗，成功或上下文失效时收回比较。
+func _apply_equip(comparison: Dictionary) -> Dictionary:
+	var result := roster.equip_preview(comparison)
+	if result.get("reason") != "write_failed":
+		_loadout.finish_comparison()
+	return result
 
 
 # ── 动作：全部走存档服务，写失败给重试 ──
 
+## 执行一次已有事务，在失败时保留原动作、提示及回调供显式重试。
 func _run(action: Callable, ok_text: String = "", on_ok: Callable = Callable()) -> Dictionary:
 	if _busy:
 		return {"ok": false, "reason": "busy"}
@@ -313,11 +407,11 @@ func _run(action: Callable, ok_text: String = "", on_ok: Callable = Callable()) 
 			on_ok.call(result)
 		party_changed.emit()
 	elif String(result.get("reason", "")) == "write_failed":
-		_banner = {"retry": action, "ok_text": ok_text, "on_ok": on_ok}
+		_banner = {"retry": action, "ok_text": ok_text, "on_ok": on_ok, "equip": _banner.get("equip", false) and _banner.get("retry") == action}
 	else:
 		var reason := String(result.get("reason", ""))
 		notice.emit(String(REASON_TEXT.get(reason, "操作未生效（%s）" % reason)))
-	_dirty = true
+	_queue_refresh()
 	return result
 
 
@@ -330,18 +424,27 @@ func _retry() -> void:
 
 # ── 重摆 ──
 
+## 按顶层面板更新当前内容；双窗内部自行重绑受影响的控件。
 func _rebuild() -> void:
-	_rebuild_hud()
-	if _kind == "":
+	var data_changed := _data_changed
+	_data_changed = false
+	if data_changed:
+		var slots := roster.slots_view()
+		if slots != _last_party_slots:
+			_last_party_slots = slots
+			_rebuild_hud()
+	if _loadout != null and (_kind == "prepare" or data_changed):
+		_loadout.refresh(data_changed)
+	if _kind.is_empty():
+		return
+	_rebuild_banner()
+	if _kind == "prepare":
 		return
 	_title.text = String(TITLE.get(_kind, _kind))
-	_rebuild_banner()
 	_clear(_body)
 	match _kind:
 		"recruit":
 			_build_recruit()
-		"prepare":
-			_build_prepare()
 		"sortie":
 			_build_sortie()
 
@@ -362,7 +465,9 @@ func _rebuild_hud() -> void:
 			member.modulate = (slot["color"] as Color).lerp(Color.WHITE, 0.55)
 
 
+## 普通面板内嵌失败栏，整备的同一失败栏显示在两个窗口上方。
 func _rebuild_banner() -> void:
+	_prepare_status.visible = _kind == "prepare" and not _banner.is_empty()
 	_clear(_banner_box)
 	if _banner.is_empty():
 		return
@@ -404,191 +509,21 @@ func _recruit(class_id: String) -> void:
 	_run(func() -> Dictionary: return roster.service.recruit(class_id), text)
 
 
-# ── 整备面板 ──
-
-## 整备按出征槽位显示实际技能。法师可在此切换专精，混编队也能装备寒霜。
-func _build_prepare() -> void:
-	if roster.party_count() == 0:
-		_label(_body, "还没有队员，先去招募第一名队员。", 24, Color(1, 0.9, 0.6))
-		_button(_body, "去招募", func() -> void: open_requested.emit("recruit"), "prepare_to_recruit")
-		return
-	if _target == "" or not roster.service.is_recruited(_target):
-		_target = roster.inspected_class()
-	var mage_spec := roster.service.mage_spec()
-	var specs := BattleConfig.formal_specs(roster.service.battle_slots(), mage_spec)
-	var spec_id := _display_spec(specs, roster.service.slot_of(_target), _target, mage_spec)
-	_build_prepare_heads()
-	var cols := _hbox(_body, "prepare_cols")
-	cols.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_build_member_column(_vbox(cols, 360, "col_member"), spec_id)
-	_build_equip_column(_vbox(cols, 400, "col_equip"))
-	_build_talent_column(_vbox(cols, 380, "col_talent"), not spec_id.is_empty())
-	var foot := _hbox(_body, "prepare_foot")
-	if _prepare_return == "sortie":
-		_button(foot, "返回出征", func() -> void: open_requested.emit("sortie"), "prepare_back_sortie")
-	else:
-		_button(foot, "去出征准备", func() -> void: open_requested.emit("sortie"), "prepare_to_sortie")
-
-
-func _build_prepare_heads() -> void:
-	var heads := _hbox(_body, "slot_heads")
-	var slots: Array = roster.slots_view()
-	for slot: Dictionary in slots:
-		var class_id := String(slot["class_id"])
-		var number := int(slot["number"])
-		var col := _vbox(heads, 280, "head_%d" % number)
-		if class_id == "":
-			var empty := _button(col, "%d  空位：招募队员" % number, func() -> void: open_requested.emit("recruit"), "head_btn_%d" % number)
-			empty.custom_minimum_size = Vector2(0, 46)
-			continue
-		var viewed := class_id == _target
-		var text := "%s%d  %s%s" % ["▶ " if viewed else "", number, String(slot["name"]), " ★" if bool(slot["captain"]) else ""]
-		var head := _button(col, text, func() -> void: _view_member(class_id), "head_btn_%d" % number)
-		head.custom_minimum_size = Vector2(0, 46)
-		head.modulate = (slot["color"] as Color).lerp(Color.WHITE, 0.55) if viewed else Color(1, 1, 1, 0.8)
-		var moves := _hbox(col)
-		var prev := _button(moves, "◀ 前移", func() -> void: _run(func() -> Dictionary: return roster.service.move_member(class_id, -1)), "move_prev_%d" % number, int(slot["slot"]) == 0)
-		var next := _button(moves, "后移 ▶", func() -> void: _run(func() -> Dictionary: return roster.service.move_member(class_id, 1)), "move_next_%d" % number, int(slot["slot"]) == 3)
-		prev.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		next.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-
-
-func _view_member(class_id: String) -> void:
-	_target = class_id
-	_equip_slot = ""
-	_preview_item = ""
-	_dirty = true
-
-
-## 在原技能区显示实际四槽与套装适用范围，法师在此保存专精。
-func _build_member_column(col: VBoxContainer, spec_id: String) -> void:
-	var view := roster.member_view(_target)
-	_label(col, "%s%s" % [String(view["name"]), "（队长）" if bool(view["captain"]) else ""], 28, roster.class_color(_target).lerp(Color.WHITE, 0.4))
-	_label(col, "生命 %d　护甲 %d　魔抗 %d　移速 %d" % [view["max_hp"], view["armor"], view["magic_resist"], view["speed"]], 17, DIM)
-	_label(col, "资源：%s　%s" % [String(view["resource"]), String(view["attack"])], 17, DIM)
-	var status: Dictionary = view["set"]
-	_label(col, "套装：%s" % String(status["text"]), 18, GOOD if bool(status["active"]) else DIM).name = "set_status"
-	if _target == "mage":
-		var picks := _hbox(col, "mage_specializations")
-		var frost := spec_id == BattleConfig.MAGE_FROST
-		# 两个按钮都走现有的保存失败重试流程。
-		_button(picks, "烈焰", _pick_mage_spec.bind("mage.fire", "烈焰"), "mage_spec_fire", not frost)
-		_button(picks, "寒霜", _pick_mage_spec.bind(BattleConfig.MAGE_FROST, "寒霜"), "mage_spec_frost", frost)
-	if spec_id == BattleConfig.MAGE_FROST:
-		_label(col, "法师两件套技能加成适用于烈焰", 17, DIM)
-	elif not spec_id.is_empty():
-		var amount := "原始治疗量" if _target == "priest" else "原始伤害"
-		_label(col, "两件套仅使本职业 Q 的%s +5%%" % amount, 17, DIM).name = "formal_set_rule"
-	var target := _target
-	var captain_btn := _button(col, "已是队长" if bool(view["captain"]) else "设为队长", func() -> void: _run(func() -> Dictionary: return roster.service.set_captain(target), "已将 %s 设为队长" % roster.class_name_of(target)), "set_captain", bool(view["captain"]))
-	captain_btn.custom_minimum_size = Vector2(0, 44)
-	if not spec_id.is_empty():
-		_label(col, "本次出征技能", 18, DIM)
-		_label(col, _formal_skill_text(spec_id, "\n"), 17).name = "formal_skills"
-		return
-	_label(col, "技能（含当前天赋与套装）", 18, DIM)
-	for skill: Dictionary in view["skills"]:
-		_label(col, "[%s] %s\n    %s" % [skill["key"], skill["name"], skill["text"]], 17)
-
-
-## 切换专精并按保存结果刷新整备；失败时保留原按钮状态。
-func _pick_mage_spec(spec_id: String, label: String) -> void:
-	_run(roster.service.set_mage_spec.bind(spec_id), "法师已切换为%s" % label)
-
-
-## 混编阵容沿用原技能显示，寒霜法师仍显示本次锁定的专精技能。
-func _display_spec(specs: Array, slot: int, class_id: String, mage_spec: String) -> String:
-	if not specs.is_empty():
-		return String(specs[slot])
-	return mage_spec if class_id == "mage" and mage_spec == BattleConfig.MAGE_FROST else ""
-
-
 ## 从战斗配表或正式资源读取槽位名称，读取正式资源失败时明确提示。
 func _formal_skill_text(spec_id: String, separator: String = "　") -> String:
 	if spec_id == BattleConfig.MAGE_FROST:
 		return separator.join(roster.frost_skill_names())
-	var resolved := BattleConfig.resolve_spec(BattleConfig.load_skill_catalog(), spec_id)
-	if not resolved["problems"].is_empty():
-		return "正式专精技能暂不可用"
-	var slots: Dictionary = resolved["slots"]
-	var lines := PackedStringArray()
-	for key: String in ["q", "w", "e", "r"]:
-		var skill: Dictionary = slots[key]
-		lines.append("%s %s" % [key.to_upper(), skill.get("name", "空槽")])
-	return separator.join(lines)
-
-
-func _build_equip_column(col: VBoxContainer) -> void:
-	_label(col, "装备", 22, DIM)
-	var rows := roster.equip_view(_target)
-	for row: Dictionary in rows:
-		var slot_id := String(row["slot"])
-		var text := "%s：%s" % [row["slot_name"], row["current_name"]]
-		var btn := _button(col, ("▶ " if slot_id == _equip_slot else "") + text, func() -> void: _pick_slot(slot_id), "equip_slot_" + slot_id)
-		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	if _equip_slot == "":
-		_label(col, "点一个装备栏，查看可替换的装备", 17, DIM)
-		return
-	var chosen: Dictionary = {}
-	for row: Dictionary in rows:
-		if String(row["slot"]) == _equip_slot:
-			chosen = row
-	var candidates: Array = chosen.get("candidates", [])
-	if candidates.is_empty():
-		_label(col, "暂无其他可用装备", 18, Color(1, 0.9, 0.6)).name = "no_candidates"
-		return
-	_label(col, "可替换（点选预览，确认后才生效）", 17, DIM)
-	for candidate: Dictionary in candidates:
-		var item_id := String(candidate["id"])
-		var cand_btn := _button(col, ("▶ " if item_id == _preview_item else "") + String(candidate["name"]), func() -> void: _pick_candidate(item_id), "candidate_" + item_id)
-		cand_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	if _preview_item != "":
-		var info := roster.preview(_target, _preview_item)
-		_label(col, String(info.get("text", "")), 17, Color(0.9, 0.9, 0.6)).name = "preview_text"
-		_button(col, "装备", func() -> void: _equip_previewed(), "equip_confirm")
-
-
-func _pick_slot(slot_id: String) -> void:
-	_equip_slot = slot_id
-	_preview_item = ""
-	_dirty = true
-
-
-func _pick_candidate(item_id: String) -> void:
-	_preview_item = item_id
-	_dirty = true
-
-
-func _equip_previewed() -> void:
-	var item_id := _preview_item
-	var target := _target
-	_run(func() -> Dictionary: return roster.service.equip(target, item_id), "已装备 %s" % roster.item_name(item_id), func(_r: Dictionary) -> void: _preview_item = "")
-
-
-## 正式出征仍可保存天赋选择，旧效果预览仅展示给使用旧规则的阵容。
-func _build_talent_column(col: VBoxContainer, formal: bool) -> void:
-	_label(col, "天赋（二选一）", 22, DIM)
-	if formal:
-		_label(col, FORMAL_TALENT_TEXT, 18, DIM).name = "formal_talent_rule"
-	var names := {"t1": "天赋一", "t2": "天赋二"}
-	for option: Dictionary in roster.talent_options(_target):
-		var talent := String(option["id"])
-		_label(col, "%s%s" % [String(names.get(talent, talent)), "（当前）" if bool(option["active"]) else ""], 22, GOOD if bool(option["active"]) else Color.WHITE)
-		if not formal:
-			var joined_text := ""
-			for line: Dictionary in option["lines"]:
-				_label(col, "%s %s" % ["▲" if bool(line["good"]) else "▼", String(line["text"])], 18, GOOD if bool(line["good"]) else BAD)
-				joined_text += String(line["text"])
-			for skill: Dictionary in option["skills"]:
-				if joined_text.contains(String(skill["name"])):
-					_label(col, "→ 最终：%s　%s" % [skill["name"], skill["text"]], 16, DIM)
-		var btn := _button(col, "当前天赋" if bool(option["active"]) else "选择", func() -> void: _pick_talent(talent), "talent_" + talent, bool(option["active"]))
-		btn.custom_minimum_size = Vector2(0, 40)
-
-
-func _pick_talent(talent: String) -> void:
-	var target := _target
-	_run(func() -> Dictionary: return roster.service.set_talent(target, talent), "天赋已改为 %s" % talent)
+	if not _formal_skills_cache.has(spec_id):
+		var resolved := BattleConfig.resolve_spec(BattleConfig.load_skill_catalog(), spec_id)
+		if not resolved["problems"].is_empty():
+			return "正式专精技能暂不可用"
+		var slots: Dictionary = resolved["slots"]
+		var lines := PackedStringArray()
+		for key: String in ["q", "w", "e", "r"]:
+			var skill: Dictionary = slots[key]
+			lines.append("%s %s" % [key.to_upper(), skill.get("name", "空槽")])
+		_formal_skills_cache[spec_id] = lines
+	return separator.join(_formal_skills_cache[spec_id])
 
 
 # ── 出征面板 ──
@@ -641,7 +576,7 @@ func _build_sortie_main(specs: Array, mage_spec: String) -> void:
 		var info := _label(row, text, 20, BAD if bool(entry["flagged"]) else Color.WHITE)
 		info.custom_minimum_size = Vector2(470, 0)
 		_button(row, "整备", func() -> void: _open_prepare_for(class_id, "sortie"), "sortie_prepare_%d" % int(entry["number"]))
-		var spec_id := _display_spec(specs, int(entry["slot"]), class_id, mage_spec)
+		var spec_id := roster.display_spec(class_id, specs, int(entry["slot"]), mage_spec)
 		if not spec_id.is_empty():
 			_label(right, _formal_skill_text(spec_id), 17, DIM).name = "formal_sortie_skills_%d" % int(entry["number"])
 	_label(right, String(view["hint"]), 16, DIM)
@@ -656,13 +591,14 @@ func _build_sortie_main(specs: Array, mage_spec: String) -> void:
 	confirm.custom_minimum_size = Vector2(260, 56)
 
 
+## 出征前置问题的入口保留原子页和返回路径。
 func _blocker_action(action: String, class_id: String) -> void:
 	match action:
 		"recruit":
 			open_requested.emit("recruit")
 		"claim":
 			_sortie_mode = "reward"
-			_dirty = true
+			_queue_refresh()
 		"prepare":
 			_open_prepare_for(class_id if class_id != "" else roster.inspected_class(), "sortie")
 
@@ -681,7 +617,7 @@ func _build_locked(specs: Array, mage_spec: String) -> void:
 	_label(_body, "已锁定的出战名单（按战斗快捷键 1–4 顺序）：", 20, DIM)
 	for entry: Dictionary in _locked_roster:
 		_label(_body, "%d  %s%s　%s　天赋 %s" % [entry["slot"], entry["name"], " ★队长" if bool(entry["captain"]) else "", entry["set_text"], entry["talent"]], 22)
-		var spec_id := _display_spec(specs, int(entry["slot"]) - 1, entry["class_id"], mage_spec)
+		var spec_id := roster.display_spec(entry["class_id"], specs, int(entry["slot"]) - 1, mage_spec)
 		if not spec_id.is_empty():
 			_label(_body, _formal_skill_text(spec_id), 17, DIM).name = "formal_sortie_skills_%d" % int(entry["slot"])
 	if _load_state == "loading":
@@ -714,6 +650,7 @@ func _claim(class_id: String, item_id: String) -> void:
 	_run(func() -> Dictionary: return roster.service.claim(class_id, item_id), "已领取 %s" % roster.item_name(item_id), func(_r: Dictionary) -> void: _sortie_mode = "main")
 
 
+## 关闭领奖子页后重新读取已有出征摘要。
 func _back_to_main() -> void:
 	_sortie_mode = "main"
-	_dirty = true
+	_queue_refresh()

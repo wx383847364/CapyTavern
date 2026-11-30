@@ -1,0 +1,10 @@
+[configuration]
+entry_symbol = "spine_godot_library_init"
+compatibility_minimum = "4.7.2"
+
+[libraries]
+macos.editor = "macos/libspine_godot.macos.editor.framework"
+macos.debug = "macos/libspine_godot.macos.template_debug.framework"
+web.debug.wasm32 = "web/libspine_godot.web.template_debug.wasm32.nothreads.wasm"
+macos.release = "macos/libspine_godot.macos.template_release.framework"
+web.release.wasm32 = "web/libspine_godot.web.template_release.wasm32.nothreads.wasm"

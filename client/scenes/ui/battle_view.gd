@@ -76,6 +76,13 @@ const RESULT_REASON := {
 	"retreated": "已撤离本场战斗",
 }
 
+const BattleSpineActor := preload("res://scenes/ui/battle_spine_actor.gd")
+
+var _ground: Node2D
+var _body_layers: Dictionary = {}
+# 空值记录本单位加载失败，避免后续帧重复创建。
+var _spine_actors: Dictionary = {}
+var _pending_attacks: Dictionary = {}
 var _snap: Dictionary = {}
 var _by_id: Dictionary = {}
 var _hud: Dictionary = {}
@@ -94,13 +101,17 @@ var _font: Font = preload("res://scenes/ui/cjk_font.gd").get_font()
 var _foreground_mask: Image
 
 
-## 缓存前景透明度，点击由实际遮挡轮廓决定。
+## 缓存前景点选蒙版，并建立位于所有本体和 HUD 后方的地面画布。
 func _ready() -> void:
 	_foreground_mask = MINE_FOREGROUND.get_image()
+	_ground = Node2D.new()
+	_ground.show_behind_parent = true
+	_ground.draw.connect(_draw_ground)
+	add_child(_ground)
 
 
 ## 接收纯数据副本，同时更新绘制与命中共用的本体和头顶标签，并清理过期反馈。
-func render(snapshot: Dictionary, selected_slot: int, toast: String, _log_path: String) -> void:
+func render(snapshot: Dictionary, selected_slot: int, toast: String, _log_path: String, animation_delta: float = 0.0) -> void:
 	_snap = snapshot.duplicate(true)
 	_hud = _snap.get("player_hud", {})
 	_selected_slot = selected_slot
@@ -113,7 +124,7 @@ func render(snapshot: Dictionary, selected_slot: int, toast: String, _log_path: 
 			_controlled = unit
 		if unit["alive"]:
 			_live_units.append(unit)
-	# 圆形及菱形使用同一帧的显示位置作为接地点，同 Y 按单位 ID 固定前后。
+	# 以同一帧显示脚点排序，同 Y 按单位 ID 固定前后，点击和本体共用。
 	_live_units.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		var ay: float = a["pos"].y
 		var by: float = b["pos"].y
@@ -132,6 +143,9 @@ func render(snapshot: Dictionary, selected_slot: int, toast: String, _log_path: 
 			if not _by_id.has(target_id) or (now - hit["flash_at"] >= HIT_FLASH_MS and now - hit["critical_at"] >= CRITICAL_RING_MS):
 				_enemy_hits.erase(target_id)
 	_toast = toast
+	if _ground != null:
+		_update_bodies(animation_delta)
+		_ground.queue_redraw()
 	queue_redraw()
 
 
@@ -289,26 +303,95 @@ func _text(pos: Vector2, text: String, size: int, color: Color, width: float = -
 	draw_string(_font, pos, text, align, width, size, color)
 
 
-## 地面、本体、世界反馈、标签与界面分层绘制，结果提示沿用原有遮罩顺序。
-func _draw() -> void:
+## 同帧只消费各单位最新的普攻起手，牧师的普攻治疗也使用同一序号规则。
+func record_basic_attack(source_id: int, _target_id: int, kind: String, facing: int, seq: int, _at: float, interval: float) -> void:
+	if (kind != "damage" and kind != "heal") or not is_finite(interval) or interval <= 0.0:
+		return
+	if seq > int(_pending_attacks.get(source_id, {}).get("seq", 0)):
+		_pending_attacks[source_id] = {"facing": facing, "seq": seq, "interval": interval}
+
+
+## 本体按同一组脚点顺序绘制，倒地占位在存活本体之后方。
+func _update_bodies(delta: float) -> void:
+	for id: int in _body_layers.keys():
+		if not _by_id.has(id):
+			_drop_spine(id)
+			var old_body: Node2D = _body_layers[id]
+			old_body.hide()
+			old_body.queue_free()
+			_body_layers.erase(id)
+	var sorted: Array[Dictionary] = []
+	for unit: Dictionary in _snap["units"]:
+		if not unit["alive"]:
+			sorted.append(unit)
+	sorted.append_array(_live_units)
+	var finished: bool = _snap["finished"]
+	var paused: bool = _snap["paused"]
+	for index in sorted.size():
+		var unit := sorted[index]
+		var id: int = unit["id"]
+		var body: Node2D = _body_layers.get(id)
+		if body == null:
+			body = Node2D.new()
+			body.show_behind_parent = true
+			body.draw.connect(_draw_body.bind(body, id))
+			add_child(body)
+			_body_layers[id] = body
+		if body.get_index() != index + 1:
+			move_child(body, index + 1)
+		# 存活友方按职业加载。目标倒地不接触攻击者的轨道。
+		if finished or not unit["alive"]:
+			_drop_spine(id)
+		elif unit["side"] == "ally":
+			if not _spine_actors.has(id):
+				var candidate := BattleSpineActor.new()
+				_spine_actors[id] = candidate if candidate.attach(body, unit["kind"]) else null
+			var actor: BattleSpineActor = _spine_actors[id]
+			if actor != null:
+				actor.advance(unit, _pending_attacks.get(id, {}), delta, paused)
+		body.queue_redraw()
+	# 暂停帧可保留最后一次未消费的起手，继续时再检查单位是否仍在场。
+	if not paused or finished:
+		_pending_attacks.clear()
+
+
+## 同帧把本体交还给原占位，底层骨架纹理仍由公共模块持有。
+func _drop_spine(id: int) -> void:
+	var actor: BattleSpineActor = _spine_actors.get(id)
+	if actor != null:
+		actor.detach()
+	_spine_actors.erase(id)
+	_pending_attacks.erase(id)
+
+
+## 下层只画地图、地面预警、瞄准和命令线，确保所有角色在上面。
+func _draw_ground() -> void:
 	if _snap.is_empty():
 		return
-	draw_texture(MINE_FLOOR, FLOOR_ORIGIN)
-	draw_texture(MINE_BACKDROP, Vector2.ZERO)
-	var units: Array = _snap["units"]
-	_draw_telegraphs(units, false)
+	_ground.draw_texture(MINE_FLOOR, FLOOR_ORIGIN)
+	_ground.draw_texture(MINE_BACKDROP, Vector2.ZERO)
+	_draw_telegraphs(_ground, _snap["units"], false)
 	_draw_aim()
 	if not _controlled.is_empty() and bool(_controlled["alive"]):
 		_draw_orders(_controlled, _by_id)
+
+
+## 单位自己的画布负责原本体和原单位反馈，槽位和命中数据仍取同一快照。
+func _draw_body(body: Node2D, id: int) -> void:
+	var unit: Dictionary = _by_id.get(id, {})
+	if not unit.is_empty():
+		_draw_unit(body, unit, id == _controlled.get("id", -1), Time.get_ticks_msec())
+
+
+## 世界反馈、标签、前景和界面画在按脚点排序的本体上方。
+func _draw() -> void:
+	if _snap.is_empty():
+		return
+	var units: Array = _snap["units"]
 	var now := Time.get_ticks_msec()
-	for unit: Dictionary in units:
-		if not unit["alive"]:
-			_draw_unit(unit, false, now)
-	for unit in _live_units:
-		_draw_unit(unit, unit["id"] == _controlled.get("id", -1), now)
 	if not _hud.is_empty():
 		_draw_projectile_feedback(now)
-	_draw_telegraphs(units, true)
+	_draw_telegraphs(self, units, true)
 	# 优先级从低到高绘制，重要标记与命中的顺序一致。
 	for index in range(_world_labels.size() - 1, -1, -1):
 		var unit := _world_labels[index]
@@ -391,7 +474,7 @@ func _draw_friendly_cast_bar(actor: Dictionary) -> void:
 
 
 ## 同一份预警数据分两次绘制，底色留在地面，边线跨过本体以保持可读。
-func _draw_telegraphs(units: Array, outline_only: bool) -> void:
+func _draw_telegraphs(canvas: Node2D, units: Array, outline_only: bool) -> void:
 	for unit: Dictionary in units:
 		var cast: Dictionary = unit["cast"]
 		if cast.is_empty():
@@ -401,11 +484,11 @@ func _draw_telegraphs(units: Array, outline_only: bool) -> void:
 			continue
 		var center: Vector2 = cast["center"]
 		if outline_only:
-			draw_arc(center, radius, 0.0, TAU, 48, Color(1.0, 0.35, 0.35, 0.9), 3.0)
+			canvas.draw_arc(center, radius, 0.0, TAU, 48, Color(1.0, 0.35, 0.35, 0.9), 3.0)
 		else:
 			var progress: float = cast["progress"]
-			draw_circle(center, radius, Color(0.9, 0.2, 0.2, 0.12))
-			draw_circle(center, radius * progress, Color(0.9, 0.2, 0.2, 0.25))
+			canvas.draw_circle(center, radius, Color(0.9, 0.2, 0.2, 0.12))
+			canvas.draw_circle(center, radius * progress, Color(0.9, 0.2, 0.2, 0.25))
 
 
 ## 路线贴地绘制，单位目标环围绕可见本体。
@@ -414,10 +497,10 @@ func _draw_orders(selected: Dictionary, by_id: Dictionary) -> void:
 	var order_kind: String = selected["order_kind"]
 	if order_kind == "move":
 		var dest: Vector2 = selected["order_pos"]
-		draw_line(pos, dest, Color(1, 1, 1, 0.35), 2.0)
-		draw_arc(dest, 12.0, 0.0, TAU, 24, Color("ffffff"), 2.0)
-		draw_line(dest + Vector2(-6, 0), dest + Vector2(6, 0), Color("ffffff"), 2.0)
-		draw_line(dest + Vector2(0, -6), dest + Vector2(0, 6), Color("ffffff"), 2.0)
+		_ground.draw_line(pos, dest, Color(1, 1, 1, 0.35), 2.0)
+		_ground.draw_arc(dest, 12.0, 0.0, TAU, 24, Color("ffffff"), 2.0)
+		_ground.draw_line(dest + Vector2(-6, 0), dest + Vector2(6, 0), Color("ffffff"), 2.0)
+		_ground.draw_line(dest + Vector2(0, -6), dest + Vector2(0, 6), Color("ffffff"), 2.0)
 	if not _hud.is_empty():
 		return
 	var target_id: int = selected["target_id"]
@@ -425,8 +508,8 @@ func _draw_orders(selected: Dictionary, by_id: Dictionary) -> void:
 		var target: Dictionary = by_id[target_id]
 		if bool(target["alive"]):
 			var color := Color("6fe08a") if selected["attack_kind"] == "heal" else Color("ffd54a")
-			draw_line(pos, target["pos"], Color(color.r, color.g, color.b, 0.7), 2.0)
-			draw_arc(_body_center(target), float(target["radius"]) + 7.0, 0.0, TAU, 32, color, 2.0)
+			_ground.draw_line(pos, target["pos"], Color(color.r, color.g, color.b, 0.7), 2.0)
+			_ground.draw_arc(_body_center(target), float(target["radius"]) + 7.0, 0.0, TAU, 32, color, 2.0)
 
 
 ## 本体从脚点向上展开，绘制、标签和鼠标命中使用同一个中心。
@@ -434,8 +517,8 @@ func _body_center(unit: Dictionary) -> Vector2:
 	return (unit["pos"] as Vector2) - Vector2(0, float(unit["radius"]))
 
 
-## 从脚点绘制本体、命中反馈和冰冻状态。
-func _draw_unit(unit: Dictionary, is_selected: bool, now: int) -> void:
+## 从脚点绘制占位和单位反馈。原生战士使用同一层的子节点绘制身体。
+func _draw_unit(canvas: Node2D, unit: Dictionary, is_selected: bool, now: int) -> void:
 	var pos := _body_center(unit)
 	var radius: float = unit["radius"]
 	var alive: bool = unit["alive"]
@@ -452,34 +535,35 @@ func _draw_unit(unit: Dictionary, is_selected: bool, now: int) -> void:
 		if ring_age < CRITICAL_RING_MS:
 			var progress := float(ring_age) / CRITICAL_RING_MS
 			var ring_color := Color(1.0, 0.87, 0.58, 0.88 * (1.0 - progress))
-			draw_arc(pos, radius + lerpf(8.0, 22.0, progress), 0.0, TAU, 40, ring_color, 2.5, true)
+			canvas.draw_arc(pos, radius + lerpf(8.0, 22.0, progress), 0.0, TAU, 40, ring_color, 2.5, true)
+	var uses_spine := _spine_actors.get(unit["id"]) != null
 	if enemy and unit["kind"] == "caster":
 		var points := PackedVector2Array([pos + Vector2(0, -radius), pos + Vector2(radius, 0), pos + Vector2(0, radius), pos + Vector2(-radius, 0)])
-		draw_colored_polygon(points, color)
-	else:
-		draw_circle(pos, radius, color)
+		canvas.draw_colored_polygon(points, color)
+	elif not uses_spine:
+		canvas.draw_circle(pos, radius, color)
 		if enemy and unit["kind"] == "elite":
-			draw_arc(pos, radius + 3.0, 0.0, TAU, 40, Color("ffb347"), 4.0)
+			canvas.draw_arc(pos, radius + 3.0, 0.0, TAU, 40, Color("ffb347"), 4.0)
 	if not alive:
-		draw_line(pos + Vector2(-radius, -radius) * 0.6, pos + Vector2(radius, radius) * 0.6, Color(0.1, 0.1, 0.1), 4.0)
-		draw_line(pos + Vector2(radius, -radius) * 0.6, pos + Vector2(-radius, radius) * 0.6, Color(0.1, 0.1, 0.1), 4.0)
+		canvas.draw_line(pos + Vector2(-radius, -radius) * 0.6, pos + Vector2(radius, radius) * 0.6, Color(0.1, 0.1, 0.1), 4.0)
+		canvas.draw_line(pos + Vector2(radius, -radius) * 0.6, pos + Vector2(-radius, radius) * 0.6, Color(0.1, 0.1, 0.1), 4.0)
 		return
 	if "frozen" in unit["statuses"] or "ice_block" in unit["statuses"]:
 		var ice := Color("b2e9ff") if "ice_block" in unit["statuses"] else Color("76c8ff")
-		draw_circle(pos, radius + 3.0, Color(ice, 0.25))
-		draw_arc(pos, radius + 5.0, 0.0, TAU, 40, ice, 2.5, true)
+		canvas.draw_circle(pos, radius + 3.0, Color(ice, 0.25))
+		canvas.draw_arc(pos, radius + 5.0, 0.0, TAU, 40, ice, 2.5, true)
 	if is_selected and _hud.is_empty():
-		draw_arc(pos, radius + 6.0, 0.0, TAU, 40, Color.WHITE, 3.0)
-	if not enemy:
-		_text(pos + Vector2(-8, 8), str(int(unit["slot"]) + 1), 24, Color(0.05, 0.05, 0.08), 16.0, HORIZONTAL_ALIGNMENT_CENTER)
+		canvas.draw_arc(pos, radius + 6.0, 0.0, TAU, 40, Color.WHITE, 3.0)
+	if not enemy and not uses_spine:
+		canvas.draw_string(_font, pos + Vector2(-8, 8), str(int(unit["slot"]) + 1), HORIZONTAL_ALIGNMENT_CENTER, 16.0, 24, Color(0.05, 0.05, 0.08))
 	if not _hud.is_empty():
 		for index: int in unit["statuses"].size():
 			var status: String = unit["statuses"][index]
-			draw_circle(pos + Vector2(-radius + 8.0 + index * 12.0, radius + 10.0), 4.0, STATUS_COLOR.get(status, Color.WHITE))
+			canvas.draw_circle(pos + Vector2(-radius + 8.0 + index * 12.0, radius + 10.0), 4.0, STATUS_COLOR.get(status, Color.WHITE))
 		return
 	var status_x := pos.x - maxf(54.0, radius * 2.4) * 0.5
 	for status_id: String in unit["statuses"]:
-		draw_circle(Vector2(status_x + 5.0, pos.y + radius + 12.0), 5.0, STATUS_COLOR.get(status_id, Color.WHITE))
+		canvas.draw_circle(Vector2(status_x + 5.0, pos.y + radius + 12.0), 5.0, STATUS_COLOR.get(status_id, Color.WHITE))
 		status_x += 14.0
 
 
@@ -881,22 +965,22 @@ func _draw_aim() -> void:
 	var color := Color("78c8ff") if aim["valid"] else Color("ff7278")
 	var reach: float = aim["reach"]
 	if reach > 0.0:
-		draw_arc(aim["origin"], reach, 0, TAU, 64, Color(color, 0.32), 1.5, true)
+		_ground.draw_arc(aim["origin"], reach, 0, TAU, 64, Color(color, 0.32), 1.5, true)
 	if aim.get("direction", false):
-		draw_line(aim["origin"], center, color, 2.0, true)
+		_ground.draw_line(aim["origin"], center, color, 2.0, true)
 	var target: Dictionary = _by_id.get(aim["target"], {})
 	var radius: float = aim["radius"]
 	if radius > 0.0:
-		draw_circle(center, radius, Color(color, 0.12))
+		_ground.draw_circle(center, radius, Color(color, 0.12))
 	elif not target.is_empty():
 		radius = float(target["radius"]) + 7.0
 	else:
 		radius = 12.0
-	draw_arc(center, radius, 0, TAU, 56, color, 2.0, true)
+	_ground.draw_arc(center, radius, 0, TAU, 56, color, 2.0, true)
 	if not aim["valid"]:
-		_text(center + Vector2(14, 24), "落点不可用／超出射程", 16, color)
+		_ground.draw_string(_font, center + Vector2(14, 24), "落点不可用／超出射程", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, color)
 	elif aim.get("approach", false):
-		_text(center + Vector2(14, 24), "施放时接近", 16, color)
+		_ground.draw_string(_font, center + Vector2(14, 24), "施放时接近", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, color)
 
 
 ## 两个统计窗从战斗快照读取，每场按当前模拟时间计算 DPS。

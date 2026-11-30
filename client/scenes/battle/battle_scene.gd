@@ -127,6 +127,7 @@ func _ready() -> void:
 		events.health_effect_applied.connect(_on_health_effect_applied)
 		events.selection_changed.connect(_on_feedback_selection)
 	events.command_rejected.connect(_on_rejected)
+	events.basic_attack_started.connect(Callable(_view, "record_basic_attack"))
 	events.battle_ended.connect(_on_ended)
 	if BattleLaunch.from_tavern:
 		var table := ItemsTable.new()
@@ -182,7 +183,7 @@ func _process(delta: float) -> void:
 		if sim.time != _completed_time:
 			_record_positions()
 	_sample_positions()
-	_refresh_view()
+	_refresh_view(false, minf(delta, 0.25))
 
 
 ## 场次由模拟实例标识，单位 ID 在同场不复用；记录结算后的完整位置。
@@ -222,8 +223,8 @@ func _sample_positions(wall: float = Time.get_ticks_usec() / 1000000.0) -> void:
 			_display_positions[id] = _local_tracks[id].local_position(_accumulator)
 
 
-## 渲染战斗快照和技能反馈，隔离验证保留独立的最终画面。
-func _refresh_view(final_frame: bool = false) -> void:
+## 渲染战斗快照和技能反馈。只有主渲染帧推进动画，输入刷新只更新画面。
+func _refresh_view(final_frame: bool = false, animation_delta: float = 0.0) -> void:
 	if _stepping:
 		return
 	if _skill_validation_mode:
@@ -276,7 +277,7 @@ func _refresh_view(final_frame: bool = false) -> void:
 			"heal_preview": sim.player_heal_preview(actor, target),
 			"prefs": controller.preferences, "settings": _settings_open, "aim": aim,
 			"display": _display_options.limits() if _settings_open and _display_options != null else {}}
-	_view.call("render", frame, controller.selected_slot, text, ProjectSettings.globalize_path(LOG_PATH))
+	_view.call("render", frame, controller.selected_slot, text, ProjectSettings.globalize_path(LOG_PATH), animation_delta)
 
 
 ## 实际命中时按当前操控身份筛选个人反馈，飞弹冲击供全队观察。
@@ -636,6 +637,8 @@ func _notification(what: int) -> void:
 		if events.selection_changed.is_connected(_on_feedback_selection):
 			events.selection_changed.disconnect(_on_feedback_selection)
 		if is_instance_valid(_view):
+			if events.basic_attack_started.is_connected(Callable(_view, "record_basic_attack")):
+				events.basic_attack_started.disconnect(Callable(_view, "record_basic_attack"))
 			_view.call("clear_enemy_hits", true)
 		if sim.formal_skill_sortie:
 			# 正式场额外解绑事务，清理盾、关系和排队请求。
