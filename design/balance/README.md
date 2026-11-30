@@ -11,11 +11,29 @@
 | 文件 | 内容 |
 |---|---|
 | `global.json` | 表 4 全局：tick、时限、公共间隔、暴击、`party_scaling`、`defense_formula`、`wave` |
-| `classes.json` | 表 1 职业：4 行，含 `armor`、`magic_resist`（可选，缺省 0） |
+| `classes.json` | 表 1 职业与角色：4 行，含大厅与战斗移速、Spine 资源和默认倍率，以及 `armor`、`magic_resist`（可选，缺省 0） |
 | `skills.json` | 表 2 技能：16 行，伤害类带 `school` |
 | `enemies.json` | 表 3 敌人：3 行，含 `school`、`armor`、`magic_resist` |
 | `modifiers.json` | 表 5 天赋与两件套修正：天赋 8 个（15 行）+ 两件套 4 行 |
 | `items.json` | 表 6 物品：40 件（32 初始 + 8 奖励），不含装备属性 |
+
+## 角色表（classes.json）
+
+沿用职业行键作为 `role_id`，对应现有编队和存档中的职业标识。
+
+| 字段 | 含义 | 首批默认 |
+|---|---|---|
+| `speed` | 战斗移动速度，场景单位/秒 | 战士 190、盗贼 230、法师和牧师 180 |
+| `tavern_speed` | 大厅移动速度，场景单位/秒 | 四职业均为 220 |
+| `spine.asset_path` | 无扩展名的 Godot 资源前缀，加载同前缀的 `.spine-json` 与 `.atlas` | 四职业共用 `res://assets/art/characters/party_spine/party`，图集引用 `party.png`、`party_2.png` |
+| `spine.skin` | Spine 皮肤名 | 依次为 `warrior`、`rogue`、`mage`、`priest`，与各自行键一致 |
+| `spine.attack_animation` | 普攻动作名 | 依次为 `attack`、`attack_rogue`、`attack_mage`、`attack_priest` |
+| `spine.run_speed` | 移动动画播放倍率，大厅用于 `walk`，战斗用于 `run` | 四职业均为 1.00× |
+| `spine.scale` | 相对各场景现有显示基准的 Spine 视觉倍率 | 四职业均为 1.00× |
+
+移速以整数直接配置。播放速率和显示尺寸分别用各自的基准乘对应倍率，倍率以小数配置，此处不额外取整。GM 调参只在当前场景覆盖角色的表内默认值。
+
+策划维护本源表，程序将 `design/balance/classes.json` 同步至 `client/data/balance/classes.json`，同步时把差异报制作人。字段契约见 `doc/裁决.md` 2026-11-30「角色表与调试工具」。
 
 ## 计算口径
 
