@@ -3,6 +3,7 @@ extends Node
 
 const BattleController := preload("res://scripts/input/battle_controller.gd")
 const MAX_SIZE := Vector2i(3840, 2160)
+# 试玩页主体没有焦点时，可按 A 恢复游戏输入，网页编辑控件仍处理自己的按键。
 const WEB_DISPLAY_PROBE := """
 (() => {
 	const canvas = document.querySelector("canvas");
@@ -10,6 +11,17 @@ const WEB_DISPLAY_PROBE := """
 		canvas.style.position = "absolute";
 		canvas.style.inset = "0";
 		canvas.style.margin = "auto";
+		// 仅接管页面主体的 A，并把本次按键交回 Godot 监听的画布。
+		document.addEventListener("keydown", (event) => {
+			const onPage = event.target === document.body || event.target === document.documentElement;
+			const isAttackKey = event.code === "KeyA" || event.key.toLowerCase() === "a";
+			if (!onPage || !isAttackKey || event.defaultPrevented || event.repeat || event.isComposing ||
+				event.ctrlKey || event.metaKey || event.altKey || !document.hasFocus()) return;
+			canvas.focus({preventScroll: true});
+			if (document.activeElement !== canvas) return;
+			event.preventDefault();
+			canvas.dispatchEvent(new KeyboardEvent("keydown", event));
+		}, true);
 	}
 	window.capyDisplayHz = 0;
 	let last = 0;

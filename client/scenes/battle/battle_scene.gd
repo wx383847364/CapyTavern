@@ -146,6 +146,7 @@ func _ready() -> void:
 	if sim.player_controls:
 		events.health_effect_applied.connect(_on_health_effect_applied)
 		events.selection_changed.connect(_on_feedback_selection)
+		events.command_issued.connect(_on_move_order)
 	events.command_rejected.connect(_on_rejected)
 	events.basic_attack_started.connect(Callable(_view, "record_basic_attack"))
 	events.damage_dealt.connect(_on_spine_damage)
@@ -522,6 +523,15 @@ func _on_feedback_selection(_slot: int) -> void:
 	_view.call("clear_enemy_hits")
 
 
+## 只为当前角色已经执行的点地命令播放一次地面标记，持续方向走位不触发。
+func _on_move_order(unit_id: int, kind: String, _target_id: int, pos: Vector2) -> void:
+	if kind != "move" or not is_instance_valid(_view):
+		return
+	var actor := controller.selected_unit()
+	if actor != null and actor.id == unit_id and actor.order_kind == "move":
+		_view.call("show_move_marker", pos, actor.basic_auto == BattleSim.BasicAuto.ENABLED)
+
+
 ## 新的正式普通命令拒绝取代上次技能提示；旧战斗和隔离继续使用原反馈。
 func _on_rejected(unit_id: int, _kind: String, reason: String) -> void:
 	if _skill_validation_mode:
@@ -583,7 +593,7 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
-## 调参键鼠不落到战场，再分流真人输入和独立验证入口。
+## 调参键鼠不落到战场；Web 允许按键布局上实际标为 A 的键进入普攻瞄准。
 func _unhandled_input(event: InputEvent) -> void:
 	if _role_debug != null and _role_debug.blocks_game_input(event):
 		return
@@ -600,11 +610,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event.is_action_pressed("click_primary") and _view.call("hit_test", _event_pos(event)).get("kind", "") == "back":
 			_back_to_main()
 		return
-	# A 使用战斗内按键，既有方向移动仍由箭头和摇杆处理。
-	if event is InputEventKey and event.pressed and not event.ctrl_pressed and not event.meta_pressed and not event.alt_pressed and (event.physical_keycode == KEY_A or (event.physical_keycode == 0 and event.keycode == KEY_A)):
-		_enter_basic_aim()
-		_refresh_view()
-		return
+	if event is InputEventKey and event.pressed and not event.ctrl_pressed and not event.meta_pressed and not event.alt_pressed:
+		var logical_a: bool = event.keycode == KEY_A and (event.physical_keycode == 0 or OS.has_feature("web"))
+		if event.physical_keycode == KEY_A or logical_a:
+			_enter_basic_aim()
+			_refresh_view()
+			return
 	if sim.player_controls:
 		_player_input(event)
 		return
@@ -782,7 +793,7 @@ func _pointer_is_ground() -> bool:
 	return hit.is_empty() or hit.get("kind") == "world_target"
 
 
-## 重复按 A 保持当前瞄准；确认前只显示射程与指针，牧师给出普疗提示。
+## 重复按 A 保持当前瞄准；准星提示等待确认，牧师给出普疗提示。
 func _enter_basic_aim() -> void:
 	if _aim_key == BASIC_AIM or sim.paused or _settings_open or _view == null or _skill_validation_mode:
 		return
@@ -945,6 +956,8 @@ func _notification(what: int) -> void:
 			events.health_effect_applied.disconnect(_on_health_effect_applied)
 		if events.selection_changed.is_connected(_on_feedback_selection):
 			events.selection_changed.disconnect(_on_feedback_selection)
+		if events.command_issued.is_connected(_on_move_order):
+			events.command_issued.disconnect(_on_move_order)
 		if events.damage_dealt.is_connected(_on_spine_damage):
 			events.damage_dealt.disconnect(_on_spine_damage)
 		if events.skill_cast.is_connected(_on_spine_cast):
