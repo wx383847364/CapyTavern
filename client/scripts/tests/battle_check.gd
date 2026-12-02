@@ -243,7 +243,7 @@ func _p5_spine_events() -> void:
 	events.basic_attack_started.disconnect(on_start)
 
 
-## 覆盖截图中本体分开但名称区相交的站位，以及贴身、隐藏和切人。
+## 核对四职业固定血条尺寸，并覆盖名称区相交、贴身、隐藏和切人。
 func _teammate_health_case() -> void:
 	var fixture := _make(["warrior", "rogue", "mage", "priest"], 77)
 	var scene := BattleSceneScript.new()
@@ -259,6 +259,10 @@ func _teammate_health_case() -> void:
 	scene.controller.select_slot(2)
 	scene.controller.select_target(scene.sim.slot_unit(0).id)
 	scene._refresh_view()
+	for slot in 4:
+		var ally: Dictionary = view._by_id[scene.sim.slot_unit(slot).id]
+		_check("第 %d 位队友的头顶血条统一为 100×8" % (slot + 1),
+			view._world_health_rect(ally).size == Vector2(100.0, 8.0))
 	var priest: Dictionary = view._by_id[scene.sim.slot_unit(3).id]
 	var priest_bar := view._world_health_rect(priest).get_center()
 	_check("牧师与战士本体分开、头顶名称区相交时，牧师血条仍可点选",

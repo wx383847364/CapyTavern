@@ -817,7 +817,7 @@ func _battle_key(key: Key, pressed: bool) -> void:
 	root.push_input(event, true)
 
 
-## 真实出征 View 使用 Spine 和地形；对比头顶 A 确认与原右键入队的内容。
+## 用真实出征 View 核对 Spine 缩放下的血条，以及 A 确认与右键入队内容。
 func _formal_attack_aim(tag: String, mage: BattleSim.Unit, enemy: BattleSim.Unit) -> void:
 	var sim: BattleSim = _scene.sim
 	var view: Node2D = _scene.get_node("View")
@@ -843,9 +843,10 @@ func _formal_attack_aim(tag: String, mage: BattleSim.Unit, enemy: BattleSim.Unit
 		var enlarged_health: Rect2 = view._world_health_rect(unit)
 		var enlarged_head: Vector2 = actor.head_top(unit, enlarged)
 		_scene._debug_spines.erase(mage.id)
-		_check(tag + " Spine 头顶锚点镜像稳定，血条宽高间距按显示倍率同比变化",
-			head.is_equal_approx(mirrored_head) and enlarged_health.size.is_equal_approx(original_health.size * 2.0)
-			and is_equal_approx(enlarged_head.y - enlarged_health.end.y, (head.y - original_health.end.y) * 2.0))
+		_check(tag + " Spine 头顶锚点镜像稳定，改变角色倍率后血条跟随头顶且尺寸间距一致",
+			head.is_equal_approx(mirrored_head) and enlarged_head.y < head.y
+			and enlarged_health.size == original_health.size
+			and is_equal_approx(enlarged_head.y - enlarged_health.end.y, head.y - original_health.end.y))
 	else:
 		_check(tag + " Spine 已实际加载以验证头顶锚点", false)
 	_scene._pointer = center

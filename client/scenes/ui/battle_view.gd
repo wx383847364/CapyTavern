@@ -67,8 +67,10 @@ const REASON_TEXT := {
 	"APPROACH_CANCELLED": "已取消接近施法", "CANNOT_APPROACH": "无法接近目标",
 }
 const SKILL_TARGET_TEXT := {"SELF": "自身", "ALLY": "友方", "ENEMY": "敌方", "DIRECTION": "方向"}
-const RESOURCE_COLOR := {"rage": Color("c8553d"), "energy": Color("e0b341"), "mana": Color("4f8fe0")}
+const RESOURCE_COLOR := {"rage": Color("e34a43"), "energy": Color("e0b341"), "mana": Color("4f8fe0")}
 const RESOURCE_NAME := {"rage": "怒气", "energy": "能量", "mana": "法力"}
+const ALLY_WORLD_HEALTH_SIZE := Vector2(100.0, 8.0)
+const ALLY_WORLD_HEALTH_GAP := 22.0
 const STATUS_COLOR := {"mitigate": Color("5ab0ff"), "haste": Color("ffd54a"), "taunt": Color("ff5a5a"),
 	"frozen": Color("8bd9ff"), "ice_block": Color("c3eeff")}
 const RESULT_REASON := {
@@ -616,11 +618,11 @@ func _draw_unit(canvas: Node2D, unit: Dictionary, now: int) -> void:
 		status_x += 14.0
 
 
-## 普通战斗也共用稳定头顶血条；读条和脚下名字保持正向并独立避让。
+## 普通战斗也共用头顶血条和资源条；读条和脚下名字保持正向并独立避让。
 func _draw_legacy_world_label(unit: Dictionary) -> void:
 	var health := _world_health_rect(unit)
 	_draw_health(health, unit)
-	_draw_world_mana(unit, Vector2(health.position.x, health.end.y + 2.0), health.size.x)
+	_draw_world_resource(unit, health)
 	var cast: Dictionary = unit["cast"]
 	if not cast.is_empty():
 		var cast_pos := health.position + Vector2(0, -12)
@@ -822,16 +824,16 @@ func _avoid_world_labels(rect: Rect2, occupied: Array[Rect2], direction: Vector2
 	return rect
 
 
-## 血条基于画面脚点和稳定头顶；同一单位的宽、高与间距按实际显示比例变化。
+## 友方血条跟随稳定头顶，四个职业共用固定尺寸和间距；怪物沿用体型显示。
 func _world_health_rect(unit: Dictionary) -> Rect2:
 	var radius: float = unit["radius"]
 	var head_top := _body_center(unit) - Vector2(0.0, radius)
-	var scale_factor := radius / 22.0
 	var actor: BattleSpineActor = _spine_actors.get(unit["id"])
 	if actor != null:
-		var spine := _spine_row(unit)
-		head_top = actor.head_top(unit, spine)
-		scale_factor *= float(spine.get("scale", 1.0))
+		head_top = actor.head_top(unit, _spine_row(unit))
+	if unit["side"] == "ally":
+		return Rect2(head_top - Vector2(ALLY_WORLD_HEALTH_SIZE.x * 0.5, ALLY_WORLD_HEALTH_SIZE.y + ALLY_WORLD_HEALTH_GAP), ALLY_WORLD_HEALTH_SIZE)
+	var scale_factor := radius / 22.0
 	var size := Vector2(64.0, 8.0) * scale_factor
 	return Rect2(head_top - Vector2(size.x * 0.5, size.y + 8.0 * scale_factor), size)
 
@@ -889,12 +891,12 @@ func _draw_identity(rect: Rect2, unit: Dictionary) -> void:
 		draw_colored_polygon(path, ink)
 
 
-## 血量按队友偏好绘制，目标标记沿固定锚点显示，身份可以独立避让。
+## 血量与下方资源条按队友偏好一起显示，目标标记使用固定锚点，身份独立避让。
 func _draw_world_label(unit: Dictionary, controlled: bool) -> void:
 	var health := _world_health_rect(unit)
 	if _shows_world_health(unit):
 		_draw_health(health, unit)
-	_draw_world_mana(unit, Vector2(health.position.x, health.end.y + 2.0), health.size.x)
+		_draw_world_resource(unit, health)
 	_draw_identity(_world_identity_rect(unit), unit)
 	var cast: Dictionary = unit["cast"]
 	if not cast.is_empty():
@@ -911,13 +913,18 @@ func _draw_world_label(unit: Dictionary, controlled: bool) -> void:
 		draw_polyline(PackedVector2Array([base + Vector2(-8, -12), base + Vector2(8, -12), base + Vector2(0, 0), base + Vector2(-8, -12)]), Color("ff777d"), 2.4, true)
 
 
-## 头顶只给有法力的友方绘制资源，空蓝仍保留细条底槽。
-func _draw_world_mana(unit: Dictionary, pos: Vector2, width: float) -> void:
-	if unit["side"] != "ally" or unit["res_kind"] != "mana":
+## 血条下方显示战士怒气和施法职业的法力，法师的蓝条加厚便于观察消耗。
+func _draw_world_resource(unit: Dictionary, health: Rect2) -> void:
+	var kind: String = unit["res_kind"]
+	if unit["side"] != "ally" or kind not in ["rage", "mana"]:
 		return
+	var height := 5.0 if kind == "rage" else 4.0
+	if kind == "mana" and unit["kind"] == "mage":
+		height = 7.0
+	var rect := Rect2(health.position.x, health.end.y + 2.0, health.size.x, height)
 	var fraction := clampf(float(unit["res"]) / maxf(1.0, float(unit["res_max"])), 0.0, 1.0)
-	draw_rect(Rect2(pos, Vector2(width, 4)), Color("182b43"))
-	draw_rect(Rect2(pos, Vector2(width * fraction, 4)), RESOURCE_COLOR["mana"])
+	draw_rect(rect, Color("392127") if kind == "rage" else Color("182b43"))
+	draw_rect(Rect2(rect.position, Vector2(rect.size.x * fraction, rect.size.y)), RESOURCE_COLOR[kind])
 
 
 ## 锁定的读条目标优先；若它已倒下，仍显示锁定事实但由输入入口拒绝选择。
