@@ -25,7 +25,13 @@ static func validate(config: Dictionary) -> PackedStringArray:
 			problems.append("缺字段 %s" % key)
 	if not problems.is_empty():
 		return problems
+	if not config["ally_spawn"] is Dictionary:
+		return PackedStringArray(["友方站位需要按职业配置"])
 	for class_id in config["classes"]:
+		# 站位在建立战斗前检查，普通战斗和正式出征使用同一份职业坐标。
+		var point: Variant = config["ally_spawn"].get(class_id)
+		if not point is Dictionary or not _nonnegative_number(point.get("x")) or not _nonnegative_number(point.get("y")):
+			problems.append("职业 %s 的出场坐标无效" % class_id)
 		var cls: Dictionary = config["classes"][class_id]
 		for slot_key in ["q", "w", "e", "r"]:
 			var skill_id: String = cls.get("skills", {}).get(slot_key, "")
@@ -150,7 +156,7 @@ static func formal_config_problems(config: Dictionary, slots: Array) -> PackedSt
 	var party_size := slots.size() - slots.count("")
 	var scaling: Variant = config["party_scaling"].get(str(party_size))
 	var groups: Array = [[config, ["tick", "time_limit", "unit_radius"]], [config["arena"], ["w", "h"]],
-		[config["ally_spawn"], ["x", "y0", "dy"]], [config["defense_formula"], ["K"]], [scaling, ["hp", "dmg"]]]
+		[config["defense_formula"], ["K"]], [scaling, ["hp", "dmg"]]]
 	for class_id: String in slots:
 		if class_id.is_empty():
 			continue

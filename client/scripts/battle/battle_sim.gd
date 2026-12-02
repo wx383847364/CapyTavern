@@ -6,11 +6,20 @@ extends RefCounted
 const BattleConfig := preload("res://scripts/battle/battle_config.gd")
 const SCENE_UNITS_PER_METER := 100.0
 const SKILL_FIXED_STEP := 1.0 / 60.0
+const BASIC_DIRECTIONS := 32
+const BASIC_DETOUR_DIRECTIONS := 12
+# 鼠标周围以战斗坐标搜索，窗口缩放不改变这个半径。
+const BASIC_AIM_MOUSE_RADIUS := 80.0
+# 秒截止落在步边界时只消除累加浮点误差，仍取第一个真正到时的模拟步。
+const CLOCK_EPS := 0.0000000001
 
 const BattleEvents := preload("res://scripts/battle/battle_events.gd")
 
 const SKILL_KEYS: Array[String] = ["q", "w", "e", "r"]
 const SLOT_COUNT := 4
+
+# 自动普攻的开启时机随移动或目标指令一起生效。
+enum BasicAuto { OFF, AFTER_ARRIVAL, ENABLED }
 
 
 class Unit:
@@ -41,6 +50,7 @@ class Unit:
 	# 命令
 	var order_kind: String = "none"
 	var order_pos: Vector2 = Vector2.ZERO
+	var basic_auto := BasicAuto.OFF
 	var move_direction := Vector2.ZERO
 	## 玩家选中的施法目标、持续指令对象与已计入统计的扣血分别记录。
 	var target_id: int = -1
@@ -121,6 +131,8 @@ var _ai_open_target: int = -1
 var _ai_tank_wait: int = -1
 var _ai_aim_actor: int = -1
 var _ai_manual_cast: Dictionary = {}
+# 近战围攻只在本场模拟内保留空位，不进入事件、存档或表现快照。
+var _basic_slots: Dictionary = {}
 var _player_cast_seq: int = 0
 var _arena: Rect2 = Rect2()
 # 只供新准备入口的战斗身份与输入锁；旧 setup/check_cast/cast_skill 不读取。
@@ -154,6 +166,7 @@ var formal_skill_sortie: bool = false
 
 ## 保留四槽队伍/实际波次出生。正式预检可暂缓发事件，成功交接后按原顺序发布。
 func setup(cfg: Dictionary, slots: Array, seed: int, bus: BattleEvents, publish: bool = true) -> void:
+	_basic_slots.clear()
 	config = cfg
 	events = bus
 	seed_value = seed if seed >= 0 else int(Time.get_ticks_usec() & 0x7fffffff)
@@ -162,9 +175,11 @@ func setup(cfg: Dictionary, slots: Array, seed: int, bus: BattleEvents, publish:
 	_arena = Rect2(float(arena["x"]), float(arena["y"]), float(arena["w"]), float(arena["h"]))
 
 	var party_size := 0
+	var unused_spawns: Dictionary = cfg["ally_spawn"].duplicate()
 	for slot_index in SLOT_COUNT:
 		if slot_index < slots.size() and String(slots[slot_index]) != "":
 			party_size += 1
+			unused_spawns.erase(slots[slot_index])
 	var scaling: Dictionary = cfg["party_scaling"].get(str(party_size), {"hp": 1.0, "dmg": 1.0})
 	var wave: Array = cfg["wave"]
 
@@ -174,7 +189,13 @@ func setup(cfg: Dictionary, slots: Array, seed: int, bus: BattleEvents, publish:
 	for slot_index in SLOT_COUNT:
 		if slot_index >= slots.size() or String(slots[slot_index]) == "":
 			continue
-		_spawn_ally(slot_index, String(slots[slot_index]), publish)
+		var class_id := String(slots[slot_index])
+		var spawn_role := class_id
+		if slots.find(class_id) != slot_index:
+			# 命令行可重复职业，给重复者分配未被其他职业占用的出生点。
+			spawn_role = String(unused_spawns.keys()[0])
+			unused_spawns.erase(spawn_role)
+		_spawn_ally(slot_index, class_id, cfg["ally_spawn"][spawn_role], publish)
 	for entry: Dictionary in wave:
 		_spawn_enemy(entry, float(scaling["hp"]), float(scaling["dmg"]), publish)
 
@@ -246,9 +267,8 @@ func _new_unit() -> Unit:
 
 ## 出生按配表取整数基础生命，并按本场锁定的专精选技能和普攻。
 ## 从场景配置分别初始化显示半径与脚下占地，出生坐标沿用站位表。
-func _spawn_ally(slot_index: int, class_id: String, publish: bool = true) -> void:
+func _spawn_ally(slot_index: int, class_id: String, spawn: Dictionary, publish: bool = true) -> void:
 	var cls: Dictionary = config["classes"][class_id]
-	var spawn: Dictionary = config["ally_spawn"]
 	var unit := _new_unit()
 	unit.side = "ally"
 	unit.slot = slot_index
@@ -259,7 +279,7 @@ func _spawn_ally(slot_index: int, class_id: String, publish: bool = true) -> voi
 	unit.foot_radius = float(config.get("unit_foot_radius", 8.0))
 	unit.max_hp = int(cls["max_hp"])
 	unit.hp = unit.max_hp
-	unit.pos = Vector2(float(spawn["x"]), float(spawn["y0"]) + float(spawn["dy"]) * slot_index)
+	unit.pos = Vector2(float(spawn["x"]), float(spawn["y"]))
 	unit.speed = float(cls["speed"])
 	unit.threat_coef = float(cls.get("threat_coef", 1.0))
 	var attack: Dictionary = cls["attack"]
@@ -338,6 +358,62 @@ func living(side: String) -> Array[Unit]:
 		if unit.side == side and unit.alive:
 			result_list.append(unit)
 	return result_list
+
+
+## 友方伤害普攻统一按脚点占地边缘计距；牧师普疗、技能和敌方仍走原中心距。
+func basic_attack_distance(actor: Unit, target: Unit) -> float:
+	if actor == null or target == null:
+		return INF
+	return maxf(0.0, actor.pos.distance_to(target.pos) - actor.foot_radius - target.foot_radius)
+
+
+## A 键射程圈使用同一公式的中心距半径；无悬停目标时以普通怪占地为基准。
+func basic_attack_reach(actor: Unit, target: Unit = null) -> float:
+	if actor == null:
+		return 0.0
+	var target_foot: float = target.foot_radius if target != null else float(config.get("unit_foot_radius", 8.0))
+	return actor.attack_range + actor.foot_radius + target_foot
+
+
+## 所有友方伤害普攻入口共用同一合法性检查，边界恰好相等时允许出手。
+func basic_attack_in_range(actor: Unit, target: Unit) -> bool:
+	return actor != null and target != null and actor.side == "ally" and actor.attack_kind == "damage" and target.side == "enemy" and target.alive and target.selectable and basic_attack_distance(actor, target) <= actor.attack_range
+
+
+## 自动选敌只挑当前可攻击且已经进入边缘射程的目标，距离相同按出生顺序。
+func _nearest_basic_enemy(actor: Unit) -> Unit:
+	var best: Unit = null
+	var best_distance := INF
+	for enemy: Unit in living("enemy"):
+		if not basic_attack_in_range(actor, enemy):
+			continue
+		var distance := basic_attack_distance(actor, enemy)
+		if distance < best_distance:
+			best = enemy
+			best_distance = distance
+	return best
+
+
+## 按 A 确认一次普攻目标：可见命中、鼠标附近、角色射程内。只查询，不改变现有命令。
+func basic_attack_aim_target(actor: Unit, pointer: Vector2, visible_id: int) -> Unit:
+	if actor == null or not actor.alive or actor.attack_kind != "damage" or paused or finished or not pointer.is_finite():
+		return null
+	var visible: Unit = units.get(visible_id)
+	if visible != null and visible.side == "enemy" and visible.alive and visible.selectable:
+		return visible
+	var best: Unit = null
+	var best_distance_sq := BASIC_AIM_MOUSE_RADIUS * BASIC_AIM_MOUSE_RADIUS
+	# living 按出生顺序遍历，恰好在 80 单位可选，同距保留先出生者。
+	for enemy: Unit in living("enemy"):
+		if not enemy.selectable:
+			continue
+		var distance_sq := pointer.distance_squared_to(enemy.pos)
+		if distance_sq <= best_distance_sq and (best == null or distance_sq < best_distance_sq):
+			best = enemy
+			best_distance_sq = distance_sq
+	if best != null:
+		return best
+	return _nearest_basic_enemy(actor)
 
 
 ## 无画面输入用脚点上方的本体中心命中，脚下半径只用于移动。
@@ -421,15 +497,50 @@ func _gate(unit_id: int, kind: String) -> Unit:
 	return unit
 
 
-## 右键走位接管旧命令，目的地按脚下占地裁到场内。
-func order_move(unit_id: int, pos: Vector2) -> bool:
+## 生产点地命令只能由可行动的友方承接；调用方使用原因反馈，保留原有效命令。
+func _player_move_block(unit: Unit) -> String:
+	if unit == null or unit.side != "ally" or not unit.controllable:
+		return "NO_CASTER"
+	if not unit.alive:
+		return "CASTER_DOWN"
+	if unit.statuses.has("ice_block"):
+		return "ICE_BLOCKED"
+	if unit.statuses.has("frozen"):
+		return "MOVE_FROZEN"
+	return ""
+
+
+## 验证从显示脚点迈出的首段，沿用权威边界与脚下圆；重叠或贴近阻挡时交给模拟。
+func preview_move(unit: Unit, from: Vector2, goal: Vector2, step: float) -> Vector2:
+	var budget := unit.speed * step
+	var room := minf(from.distance_to(goal), unit.pos.distance_to(goal)) - 3.0
+	if budget <= 0.0 or room <= 0.0:
+		return from
+	var to := from.move_toward(goal, minf(room, budget * 0.5))
+	if _clamp_feet(unit, to) != to or to.distance_to(unit.pos) > budget * 1.5 + 0.001:
+		return from
+	for other: Unit in units.values():
+		if other == unit or not other.alive:
+			continue
+		var clearance := unit.foot_radius + other.foot_radius
+		if Geometry2D.get_closest_point_to_segment(other.pos, from, to).distance_squared_to(other.pos) < clearance * clearance:
+			return from
+	return to
+
+
+## 点地接管旧命令，裁剪合法落点后才写入本次自动普攻的开启时机。
+func order_move(unit_id: int, pos: Vector2, basic_auto: BasicAuto = BasicAuto.OFF) -> bool:
 	if not pos.is_finite():
 		return false
 	var unit := _gate(unit_id, "move")
 	if unit == null:
 		return false
+	if player_controls:
+		var blocked := _player_move_block(unit)
+		if not blocked.is_empty():
+			return _reject(unit_id, "move", blocked)
 	unit.order_pos = _clamp_feet(unit, pos)
-	_take_move_control(unit, "move")
+	_take_move_control(unit, "move", basic_auto if unit.attack_kind == "damage" else BasicAuto.OFF)
 	events.fire(&"command_issued", [unit_id, "move", -1, unit.order_pos])
 	return true
 
@@ -473,10 +584,12 @@ func direction_pending(unit_id: int) -> bool:
 	return false
 
 
-## 两种移动共享对旧指令、接近和读条的接管规则。
-func _take_move_control(unit: Unit, kind: String) -> void:
+## 两种移动共享对旧指令、接近和读条的接管规则，方向移动关闭点地自动普攻。
+func _take_move_control(unit: Unit, kind: String, basic_auto: BasicAuto = BasicAuto.OFF) -> void:
 	_cancel_cast_approach(unit)
+	_basic_slots.erase(unit.id)
 	unit.order_kind = kind
+	unit.basic_auto = basic_auto
 	unit.target_id = -1
 	if controlled_actor_id >= 0:
 		unit.manual_target_id = -1
@@ -484,18 +597,20 @@ func _take_move_control(unit: Unit, kind: String) -> void:
 		_cancel_player_cast(unit, "CAST_INTERRUPTED")
 
 
-## 右键点敌人。不能攻击的职业（牧师）和无效目标不改变当前命令，也不发事件。
-func order_attack(unit_id: int, target_id: int) -> bool:
+## A 确认和右键共享锁敌；校验成功才接管，A 确认还会在锁敌结束后继续就地普攻。
+func order_attack(unit_id: int, target_id: int, basic_auto: BasicAuto = BasicAuto.OFF) -> bool:
 	var target: Unit = units.get(target_id)
 	var unit: Unit = units.get(unit_id)
-	if unit == null or target == null or unit.side != "ally" or target.side != "enemy" or not target.alive:
+	if unit == null or target == null or unit.side != "ally" or target.side != "enemy" or not target.alive or not target.selectable:
 		return false
 	if unit.attack_kind != "damage":
 		return false
 	unit = _gate(unit_id, "attack")
 	if unit == null:
 		return false
+	_basic_slots.erase(unit.id)
 	unit.order_kind = "attack"
+	unit.basic_auto = basic_auto
 	unit.target_id = target_id
 	events.fire(&"command_issued", [unit_id, "attack", target_id, target.pos])
 	return true
@@ -513,6 +628,7 @@ func order_heal(unit_id: int, target_id: int) -> bool:
 	if unit == null:
 		return false
 	unit.order_kind = "heal"
+	unit.basic_auto = BasicAuto.OFF
 	unit.target_id = target_id
 	events.fire(&"command_issued", [unit_id, "heal", target_id, target.pos])
 	return true
@@ -583,19 +699,21 @@ func _effective_legacy_heal(receiver: Unit, amount: int) -> int:
 	return mini(amount, int(receiver.max_hp) - int(receiver.hp))
 
 
-## 右键目标接管待施法并记录持续指令，超距追击才打断已开始的读条。
-func issue_player_target(actor: Unit, target: Unit) -> bool:
+## 玩家锁敌接管待施法并记录持续指令；A 确认可开启后续普攻，超距追击才打断读条。
+func issue_player_target(actor: Unit, target: Unit, basic_auto: BasicAuto = BasicAuto.OFF) -> bool:
 	if _gate(actor.id, "target") == null or not target.alive or not target.selectable:
 		return false
 	var healing := actor.attack_kind == "heal"
 	if target.side != ("ally" if healing else "enemy"):
 		return false
 	_cancel_cast_approach(actor)
+	_basic_slots.erase(actor.id)
 	actor.auto_target_id = target.id
 	actor.order_kind = "none"
+	actor.basic_auto = basic_auto
 	if controlled_actor_id >= 0:
 		actor.manual_target_id = target.id
-		if actor.pos.distance_to(target.pos) > actor.attack_range:
+		if not _ally_basic_in_range(actor, target):
 			_cancel_player_cast(actor, "CAST_INTERRUPTED")
 	if ally_ai_enabled and not healing:
 		actor.ai_joined = true
@@ -664,31 +782,34 @@ func set_controlled_actor(actor_id: int) -> void:
 		actor.target_id = -1
 
 
-## 当前角色执行手动走位或持续战斗指令，其他角色按既有 AI 推进。
+## 当前角色和已有点地自动普攻指令的角色按个人命令推进，其余仍走原 AI。
 func _tick_player_ally(actor: Unit, dt: float) -> void:
 	if not actor.cast.is_empty():
 		return
-	if actor.id == controlled_actor_id:
+	if actor.id == controlled_actor_id or actor.basic_auto == BasicAuto.ENABLED or actor.basic_auto == BasicAuto.AFTER_ARRIVAL:
 		_set_ai_evading(actor, false)
 		actor.target_id = -1
 		if actor.order_kind == "direction":
 			_move_in_direction(actor, dt)
 			return
 		if actor.order_kind == "move":
-			if _move_toward(actor, actor.order_pos, dt, 3.0):
-				actor.order_kind = "none"
+			_tick_order_move(actor, dt)
 			return
 		var commanded: Unit = units.get(actor.manual_target_id)
 		if commanded == null or not commanded.alive or not commanded.selectable:
 			actor.manual_target_id = -1
 			actor.auto_target_id = -1
+			if actor.basic_auto == BasicAuto.ENABLED:
+				_try_auto_basic(actor)
 			return
 		actor.target_id = commanded.id
 		if actor.attack_kind == "heal" and commanded.hp >= commanded.max_hp:
 			return
-		if actor.pos.distance_to(commanded.pos) > actor.attack_range:
+		if actor.attack_kind == "damage":
+			_move_for_basic_attack(actor, commanded, dt, [])
+		elif actor.pos.distance_to(commanded.pos) > actor.attack_range:
 			_move_toward(actor, commanded.pos, dt, actor.attack_range * 0.95)
-		if actor.pos.distance_to(commanded.pos) <= actor.attack_range:
+		if _ally_basic_in_range(actor, commanded):
 			_try_attack(actor, commanded)
 		return
 	if ally_ai_enabled:
@@ -706,7 +827,7 @@ func _tick_player_ally(actor: Unit, dt: float) -> void:
 	if actor.attack_kind == "heal":
 		if target == null or target.hp >= target.max_hp or actor.pos.distance_to(target.pos) > actor.attack_range:
 			target = _lowest_ratio_ally(actor.pos, actor.attack_range, true)
-	if target != null and actor.pos.distance_to(target.pos) <= actor.attack_range:
+	if target != null and _ally_basic_in_range(actor, target):
 		actor.target_id = target.id
 		_try_attack(actor, target)
 
@@ -759,8 +880,8 @@ func ai_skill_ready(actor: Unit, slot: String, skill: Dictionary) -> bool:
 		)
 	return (
 		actor.res >= float(skill["cost"])
-		and time >= float(actor.cd_until.get(slot, 0.0))
-		and (skill.get("off_gcd", false) or time >= actor.gcd_until)
+		and time + CLOCK_EPS >= float(actor.cd_until.get(slot, 0.0))
+		and (skill.get("off_gcd", false) or time + CLOCK_EPS >= actor.gcd_until)
 	)
 
 
@@ -781,7 +902,7 @@ func _ally_attack_target(actor: Unit, allies: Array[Unit], enemies: Array[Unit])
 	if target == null:
 		var distance := INF
 		for enemy in enemies:
-			var next := actor.pos.distance_squared_to(enemy.pos)
+			var next := basic_attack_distance(actor, enemy)
 			if enemy.selectable and (next < distance or (next == distance and target != null and enemy.id < target.id)):
 				distance = next
 				target = enemy
@@ -807,6 +928,7 @@ func _cast_ally_ai(actor: Unit, choice: Dictionary) -> void:
 
 
 ## 手动动作、圆形避让、主动技和普通动作按固定顺序推进，保持玩家观察目标独立。
+## 队友先执行避让和技能，伤害普攻接近与手动命令共用脚下占地规则。
 func _tick_ally_ai(actor: Unit, dt: float) -> void:
 	var handoff := _ai_manual_cast.erase(actor.id)
 	actor.target_id = -1
@@ -846,15 +968,145 @@ func _tick_ally_ai(actor: Unit, dt: float) -> void:
 	if target == null or not target.alive:
 		return
 	actor.target_id = target.id
-	var close_combat := actor.kind in ["warrior", "rogue"]
-	if close_combat:
-		_move_ally_safely(actor, target, actor.attack_range, dt, circles)
+	if actor.kind in ["warrior", "rogue"]:
+		_move_for_basic_attack(actor, target, dt, circles)
 	elif not approach.is_empty() and (cast.is_empty() or not can_act):
 		_move_ally_safely(actor, target, approach["reach"], dt, circles)
 	elif healing and cast.is_empty():
 		_move_ally_safely(actor, target, actor.attack_range, dt, circles)
-	if can_act and actor.pos.distance_to(target.pos) <= actor.attack_range and (not healing or target.hp < target.max_hp):
+	if can_act and _ally_basic_in_range(actor, target) and (not healing or target.hp < target.max_hp):
 		_try_attack(actor, target)
+
+
+## 普疗沿用中心距；伤害普攻共用边缘判定，包括读条打断和出手前复核。
+func _ally_basic_in_range(actor: Unit, target: Unit) -> bool:
+	if actor.attack_kind == "heal":
+		return actor.pos.distance_to(target.pos) <= actor.attack_range
+	return basic_attack_in_range(actor, target)
+
+
+## 检查近战站位与本步路径的脚下空间。初始有重叠时只允许朝分离方向走。
+func _basic_path_clear(actor: Unit, start: Vector2, end: Vector2) -> bool:
+	for id in _ids:
+		var other: Unit = units[id]
+		if other == actor or not other.alive:
+			continue
+		var clearance := actor.foot_radius + other.foot_radius
+		if start.distance_to(other.pos) < clearance - 0.001:
+			if (end - start).dot(start - other.pos) < 0.0 or end.distance_to(other.pos) <= start.distance_to(other.pos):
+				return false
+			continue
+		var nearest := Geometry2D.get_closest_point_to_segment(other.pos, start, end)
+		if nearest.distance_to(other.pos) < clearance - 0.001:
+			return false
+	return true
+
+
+## 站位检查场界、预警、当前占地与同目标队友的预留位置。
+func _basic_slot_clear(actor: Unit, target: Unit, point: Vector2, circles: Array[Vector3]) -> bool:
+	if not point.is_equal_approx(_clamp_feet(actor, point)) or AllyAI.path_enters(point, point, circles):
+		return false
+	for id in _ids:
+		var other: Unit = units[id]
+		if other == actor or not other.alive:
+			continue
+		var clearance := actor.foot_radius + other.foot_radius
+		if point.distance_to(other.pos) < clearance - 0.001:
+			return false
+		var slot: Dictionary = _basic_slots.get(id, {})
+		if slot.get("target") == target.id and point.distance_to(target.pos + (slot["offset"] as Vector2)) < clearance + 0.5:
+			return false
+	return true
+
+
+## 先保留射程内的合法站位，再从可直达的周边空位中取最近一点。
+## 遇到阻挡时只走安全切向，等出现可达站位再继续靠近。
+func _move_for_basic_attack(actor: Unit, target: Unit, dt: float, circles: Array[Vector3]) -> void:
+	if not target.selectable or actor.statuses.has("frozen"):
+		_basic_slots.erase(actor.id)
+		return
+	var in_range := basic_attack_in_range(actor, target)
+	if actor.kind not in ["warrior", "rogue"]:
+		if not in_range:
+			_move_ally_safely(actor, target, basic_attack_reach(actor, target), dt, circles)
+		return
+	if in_range and _basic_path_clear(actor, actor.pos, actor.pos):
+		_basic_slots.erase(actor.id)
+		return
+	var reach := basic_attack_reach(actor, target)
+	var ring := reach - minf(2.0, actor.attack_range * 0.25)
+	var previous: Dictionary = _basic_slots.get(actor.id, {})
+	var slot := Vector2.INF
+	var open_slots: Array[Vector2] = []
+	if previous.get("target") == target.id:
+		var reserved: Vector2 = target.pos + (previous["offset"] as Vector2)
+		if _basic_slot_clear(actor, target, reserved, circles) and _basic_path_clear(actor, actor.pos, reserved) and not AllyAI.path_enters(actor.pos, reserved, circles):
+			slot = reserved
+	if not slot.is_finite():
+		_basic_slots.erase(actor.id)
+		var nearest := INF
+		# 从当前来向开始，交替比较两边。等距时保持固定方向和出生顺序。
+		var direction := target.pos.direction_to(actor.pos)
+		if direction == Vector2.ZERO:
+			direction = Vector2.RIGHT
+		for index in BASIC_DIRECTIONS:
+			var turn := float((index + 1) >> 1) * (1.0 if index % 2 else -1.0)
+			var candidate := target.pos + direction.rotated(turn * TAU / BASIC_DIRECTIONS) * ring
+			var distance := actor.pos.distance_squared_to(candidate)
+			if not _basic_slot_clear(actor, target, candidate, circles):
+				continue
+			open_slots.append(candidate)
+			if distance < nearest and _basic_path_clear(actor, actor.pos, candidate) and not AllyAI.path_enters(actor.pos, candidate, circles):
+				slot = candidate
+				nearest = distance
+	if slot.is_finite():
+		_basic_slots[actor.id] = {"target": target.id, "offset": slot - target.pos}
+		_move_toward(actor, slot, dt, 0.0)
+		return
+
+	# 直线被前排堵住时尝试绕过一个占地。只接受两段都可达的空位，避免窄道内左右反复。
+	if not open_slots.is_empty():
+		var detour := _basic_detour(actor, open_slots, circles)
+		if detour.is_finite():
+			_move_toward(actor, detour, dt, 0.0)
+			return
+
+	var toward := actor.pos.direction_to(target.pos)
+	var travel := actor.speed * dt
+	# 无可达站位时只接受本步能安全缩短距离的斜走；窄道满员原地等。
+	for turn: float in [0.0, PI / 4.0, -PI / 4.0, PI / 3.0, -PI / 3.0]:
+		var next := _clamp_feet(actor, actor.pos + toward.rotated(turn) * travel)
+		if next.distance_squared_to(target.pos) >= actor.pos.distance_squared_to(target.pos):
+			continue
+		if _basic_path_clear(actor, actor.pos, next) and not AllyAI.path_enters(actor.pos, next, circles):
+			_apply_active_move(actor, next)
+			return
+
+
+## 比较占地外一圈的可达折点，按两段路径总长择近并保持同输入的固定遍历顺序。
+func _basic_detour(actor: Unit, open_slots: Array[Vector2], circles: Array[Vector3]) -> Vector2:
+	var waypoint := Vector2.INF
+	var shortest := INF
+	for id in _ids:
+		var blocker: Unit = units[id]
+		if blocker == actor or not blocker.alive:
+			continue
+		var clearance := actor.foot_radius + blocker.foot_radius
+		# 折点留出空间，折线两段也必须完整避开占地和预警。
+		for index in BASIC_DETOUR_DIRECTIONS:
+			var turn := index * TAU / BASIC_DETOUR_DIRECTIONS
+			var point := blocker.pos + Vector2.RIGHT.rotated(turn) * (clearance * 1.2 + 1.0)
+			var length := actor.pos.distance_to(point)
+			if length < 0.01 or length >= shortest or not point.is_equal_approx(_clamp_feet(actor, point)):
+				continue
+			if not _basic_path_clear(actor, actor.pos, point) or AllyAI.path_enters(actor.pos, point, circles):
+				continue
+			for slot in open_slots:
+				var total := length + point.distance_to(slot)
+				if total < shortest and _basic_path_clear(actor, point, slot) and not AllyAI.path_enters(point, slot, circles):
+					waypoint = point
+					shortest = total
+	return waypoint
 
 
 ## 只记录避让状态切换，便于用试玩日志复核撤离和恢复。
@@ -915,7 +1167,7 @@ func check_cast(unit_id: int, key: String, aim: Dictionary = {}, ignore_unit_ran
 	# 闪现和冰箱用于应急，其余技能等待当前读条结束。
 	if not unit.cast.is_empty() and not (frost and key in ["e", "r"]):
 		return {"ok": false, "reason": "CAST_IN_PROGRESS", "target_id": -1}
-	var clock := time + 0.0000000001 if frost else time
+	var clock := time + CLOCK_EPS
 	if clock < float(unit.cd_until.get(key, 0.0)):
 		return {"ok": false, "reason": "cooldown", "target_id": -1}
 	if not bool(skill.get("off_gcd", false)) and clock < unit.gcd_until:
@@ -1029,9 +1281,11 @@ func _resolve_ally_target(unit: Unit) -> Unit:
 	return _lowest_ratio_ally(unit.pos, INF, false)
 
 
-## 记录原地读条及最初的目标身份，后续点选不改变已发出的施法。
+## 原地读条接管走位；已开启的自动普攻等读条结束，尚未抵达的右键不提前开启。
 func _start_player_cast(caster: Unit, target: Unit, skill: Dictionary, command: Dictionary) -> void:
 	caster.order_kind = "none"
+	if caster.basic_auto == BasicAuto.AFTER_ARRIVAL:
+		caster.basic_auto = BasicAuto.OFF
 	caster.cast = {"name": skill["name"], "skill_id": skill.get("skill_id", skill.get("id")),
 		"started": time, "ends_at": time + float(skill["cast_time_s"]), "target_id": target.id,
 		"center": target.pos, "radius": 0.0, "interruptible": true, "command": command}
@@ -1194,6 +1448,8 @@ func cast_skill(unit_id: int, key: String, aim: Dictionary = {}, automatic: bool
 		# 应急技能通过验证后才结束自己的读条和原走位。
 		_cancel_player_cast(unit, "CAST_INTERRUPTED")
 		unit.order_kind = "none"
+		if unit.basic_auto == BasicAuto.AFTER_ARRIVAL:
+			unit.basic_auto = BasicAuto.OFF
 	var cost := float(skill["cost"])
 	if aim.is_empty() and String(skill["target"]) != "self" and target != null:
 		unit.target_id = target_id
@@ -1449,6 +1705,7 @@ func _down(unit: Unit, by_id: int) -> void:
 		_retire_skill_shield(unit.shield)
 		unit.shield = {}
 	unit.order_kind = "none"
+	unit.basic_auto = BasicAuto.OFF
 	unit.target_id = -1
 	if unit.side == "ally":
 		_cancel_player_cast(unit, "CASTER_DOWN")
@@ -1529,8 +1786,7 @@ func _step_battle(dt: float) -> void:
 		if unit.statuses.has("ice_block"):
 			_tick_ice_block(unit)
 		for status_id: String in unit.statuses.keys():
-			var clock := time + 0.0000000001 if status_id in ["ice_block", "frozen"] else time
-			if clock >= float((unit.statuses[status_id] as Dictionary)["until"]):
+			if time + CLOCK_EPS >= float((unit.statuses[status_id] as Dictionary)["until"]):
 				_expire_status(unit, status_id)
 				if formal_skill_sortie and not _skill_point_current(battle_id, queue_epoch):
 					return
@@ -1584,7 +1840,7 @@ func _regen(unit: Unit, dt: float) -> void:
 	unit.res = minf(unit.res_max, unit.res + unit.res_regen * dt)
 	var value := int(floor(unit.res))
 	# 自然回复最多一秒报一次，避免日志被刷满
-	if value != unit.res_emit_value and time - unit.res_emit_at >= 1.0:
+	if value != unit.res_emit_value and time - unit.res_emit_at + CLOCK_EPS >= 1.0:
 		unit.res_emit_value = value
 		unit.res_emit_at = time
 		events.fire(&"resource_changed", [unit.id, unit.res_kind, value, int(unit.res_max)])
@@ -1606,19 +1862,19 @@ func _tick_ally(unit: Unit, dt: float) -> void:
 		"direction":
 			_move_in_direction(unit, dt)
 		"move":
-			if _move_toward(unit, unit.order_pos, dt, 3.0):
-				unit.order_kind = "none"
+			_tick_order_move(unit, dt)
 			return
 		"attack":
 			var target: Unit = units.get(unit.target_id)
-			if target == null or not target.alive:
+			if target == null or not target.alive or not target.selectable:
 				unit.order_kind = "none"
 				unit.target_id = -1
+				_basic_slots.erase(unit.id)
 			else:
-				if unit.pos.distance_to(target.pos) <= unit.attack_range:
+				if basic_attack_in_range(unit, target):
 					_try_attack(unit, target)
 				else:
-					_move_toward(unit, target.pos, dt, unit.attack_range * 0.9)
+					_move_for_basic_attack(unit, target, dt, [])
 				return
 		"heal":
 			var target: Unit = units.get(unit.target_id)
@@ -1634,8 +1890,8 @@ func _tick_ally(unit: Unit, dt: float) -> void:
 	# 没有命令：只在射程内自动选目标，不追
 	if unit.attack_kind == "damage":
 		var current: Unit = units.get(unit.target_id)
-		if current == null or not current.alive or current.side != "enemy" or current.pos.distance_to(unit.pos) > unit.attack_range:
-			current = _nearest(unit.pos, "enemy", unit.attack_range)
+		if not basic_attack_in_range(unit, current):
+			current = _nearest_basic_enemy(unit)
 		unit.target_id = current.id if current != null else -1
 		if current != null:
 			_try_attack(unit, current)
@@ -1648,9 +1904,35 @@ func _tick_ally(unit: Unit, dt: float) -> void:
 			_try_attack(unit, current_ally)
 
 
+## 同一个移动命令保留原落点。A 在移动前查看射程，右键等到确定抵达才开普攻。
+func _tick_order_move(unit: Unit, dt: float) -> void:
+	if unit.basic_auto == BasicAuto.ENABLED and _try_auto_basic(unit):
+		return
+	if player_controls and not _player_move_block(unit).is_empty():
+		return
+	if not _move_toward(unit, unit.order_pos, dt, 3.0):
+		return
+	unit.order_kind = "none"
+	if unit.basic_auto == BasicAuto.AFTER_ARRIVAL:
+		unit.basic_auto = BasicAuto.ENABLED
+		_try_auto_basic(unit)
+
+
+## 只在当前边缘射程内找目标；在冷却时也保留停步，敌人离圈后由原命令继续移动。
+func _try_auto_basic(unit: Unit) -> bool:
+	var target := _nearest_basic_enemy(unit)
+	unit.target_id = target.id if target != null else -1
+	if target == null:
+		return false
+	if ally_ai_enabled and time + CLOCK_EPS >= unit.next_attack_at:
+		_open_ally_combat(unit, target.id)
+	_try_attack(unit, target)
+	return true
+
+
 ## 合法友方普攻和自动治疗先发布起手，再按既有顺序结算。
 func _try_attack(unit: Unit, target: Unit) -> void:
-	if time < unit.next_attack_at:
+	if not _ally_basic_in_range(unit, target) or time + CLOCK_EPS < unit.next_attack_at:
 		return
 	var interval := unit.attack_interval * interval_mult(unit)
 	unit.next_attack_at = time + interval
@@ -1743,7 +2025,7 @@ func _tick_enemy(unit: Unit, dt: float) -> void:
 	if unit.statuses.has("frozen"):
 		return
 	if not unit.cast.is_empty():
-		if time >= float((unit.cast as Dictionary)["ends_at"]):
+		if time + CLOCK_EPS >= float((unit.cast as Dictionary)["ends_at"]):
 			_resolve_cast(unit)
 		return
 	var target := _enemy_target(unit)
@@ -1752,12 +2034,12 @@ func _tick_enemy(unit: Unit, dt: float) -> void:
 	if target == null:
 		return
 	var distance := unit.pos.distance_to(target.pos)
-	if not unit.spell.is_empty() and time >= unit.cast_cd_until and distance <= float(unit.spell["range"]):
+	if not unit.spell.is_empty() and time + CLOCK_EPS >= unit.cast_cd_until and distance <= float(unit.spell["range"]):
 		_start_cast(unit, target)
 		return
 	if unit.attack_range > 0.0:
 		if distance <= unit.attack_range:
-			if time >= unit.next_attack_at:
+			if time + CLOCK_EPS >= unit.next_attack_at:
 				unit.next_attack_at = time + unit.attack_interval
 				_emit_basic_attack(unit, target, unit.attack_interval)
 				_damage(unit, target, unit.attack_damage * unit.dmg_scale, "", false, unit.attack_school)
@@ -1831,6 +2113,7 @@ func _separate() -> void:
 				b.pos = _clamp_feet(b, b.pos + push * (min_dist - dist) * (1.0 if a_fixed else 0.5))
 
 
+## 保持秒口径的战斗时限，胜负检查仍先于超时。
 func _check_end() -> void:
 	if finished:
 		return
@@ -1838,7 +2121,7 @@ func _check_end() -> void:
 		_finish("win", "all_enemies_down")
 	elif living("ally").is_empty():
 		_finish("lose", "all_allies_down")
-	elif time >= float(config["time_limit"]):
+	elif time + CLOCK_EPS >= float(config["time_limit"]):
 		_finish("lose", "timeout")
 
 
@@ -1849,7 +2132,9 @@ func retreat() -> void:
 		_finish("lose", "retreated")
 
 
+## 结束先释放围攻站位及命令，再发布本场结果。
 func _finish(outcome: String, why: String) -> void:
+	_basic_slots.clear()
 	finished = true
 	_clear_player_casts()
 	if _skill_requires_rebuild or player_controls:
@@ -1876,11 +2161,12 @@ func _snapshot_projectiles() -> Array[Dictionary]:
 	return views
 
 
-## 结算、离场或事务终止时清除友方接近、读条与飞弹。
+## 结算、离场或事务终止时清除友方自动普攻、接近、读条与飞弹。
 func _clear_player_casts() -> void:
 	_player_projectiles.clear()
 	for unit: Unit in units.values():
 		if unit.side == "ally":
+			unit.basic_auto = BasicAuto.OFF
 			unit.cast = {}
 			unit.cast_approach = {}
 
@@ -2225,8 +2511,8 @@ func _skill_command_shape_valid(kind: Variant, payload: Variant) -> bool:
 	return false
 
 
-## 接收统一队列并返回入队状态，暂停时只接收撤销命令。
-func _enqueue_skill_command(kind: Variant, payload: Variant, automatic: bool = false) -> Dictionary:
+## 接收统一队列；自动普攻时机随命令保存，暂停时只接收撤销命令。
+func _enqueue_skill_command(kind: Variant, payload: Variant, automatic: bool = false, merge_move_after: int = -1, basic_auto: BasicAuto = BasicAuto.OFF) -> Dictionary:
 	# 正常发布回调可以入队；调用栈已退出却遗留的事务保护必须先停场。
 	if not _skill_transaction_pending.is_empty() and (not _skill_advancing or _skill_transaction_pending.get("phase") != "publish"):
 		_abort_skill_validation(_skill_transaction_pending)
@@ -2248,10 +2534,21 @@ func _enqueue_skill_command(kind: Variant, payload: Variant, automatic: bool = f
 		return {"queued": false, "reason": "BATTLE_PAUSED"}
 	if finished or skill_input_locked:
 		return {"queued": false, "reason": "INPUT_LOCKED"}
+	if kind == "move" and formal_skill_sortie and player_controls:
+		var blocked := _player_move_block(units.get(payload["caster_id"]))
+		if not blocked.is_empty():
+			return {"queued": false, "reason": blocked}
+		# 只替换同一控制轮次的队尾走位；技能、攻击、方向或切人保留顺序。
+		if merge_move_after >= 0 and not _skill_pending.is_empty():
+			var previous: Dictionary = _skill_pending.back()
+			if previous.receive_seq == merge_move_after and previous.kind == "move" and previous.payload.caster_id == payload["caster_id"]:
+				_skill_pending.pop_back()
 	_skill_receive_seq += 1
 	var command := {"kind": kind, "receive_seq": _skill_receive_seq, "payload": payload.duplicate(true)}
 	if automatic:
 		command["automatic"] = true
+	if basic_auto != BasicAuto.OFF:
+		command["basic_auto"] = basic_auto
 	_skill_pending.append(command)
 	return {"queued": true, "reason": "", "receive_seq": _skill_receive_seq}
 
@@ -2369,6 +2666,7 @@ func _execute_skill_command(command: Dictionary) -> Dictionary:
 	if command["kind"] == "prepare":
 		return {"receive_seq": command["receive_seq"], "kind": "prepare", "preparation": _prepare_skill_transaction(payload) if _skill_full_numeric else _prepare_skill(payload)}
 	var unit: Unit = units.get(payload["caster_id"])
+	var basic_auto: BasicAuto = command.get("basic_auto", BasicAuto.OFF)
 	var issue := ""
 	if unit == null or unit.side != "ally" or not unit.controllable:
 		issue = "NO_CASTER"
@@ -2381,17 +2679,17 @@ func _execute_skill_command(command: Dictionary) -> Dictionary:
 		if target == null or not target.alive or not target.selectable:
 			issue = "INVALID_TARGET"
 		elif player_controls:
-			if not issue_player_target(unit, target):
+			if not issue_player_target(unit, target, basic_auto):
 				issue = "INVALID_TARGET"
 		elif formal_skill_sortie:
-			var applied := order_attack(unit.id, target.id) if target.side == "enemy" else order_heal(unit.id, target.id)
+			var applied := order_attack(unit.id, target.id, basic_auto) if target.side == "enemy" else order_heal(unit.id, target.id)
 			if not applied:
 				issue = "INVALID_TARGET"
 		else:
 			unit.target_id = target.id
 	else:
 		# 复用旧移动的场内裁剪与通知；同步回调只能向下一固定点入队。
-		var applied := order_direction(unit.id, payload["direction"]) if command["kind"] == "direction" else order_move(unit.id, payload["pos"])
+		var applied := order_direction(unit.id, payload["direction"]) if command["kind"] == "direction" else order_move(unit.id, payload["pos"], basic_auto)
 		if not applied:
 			issue = "INPUT_LOCKED"
 	return {"receive_seq": command["receive_seq"], "kind": command["kind"], "applied": issue.is_empty(), "reason": issue}
@@ -2429,10 +2727,12 @@ func _prepare_manual_approach(caster: Unit, command: Dictionary) -> Dictionary:
 	return record
 
 
-## 一条手动技能接管此前的持续命令，锁定单位身份和本次使用的射程。
+## 手动技能接管原落点并锁定技能目标。只有已启用的普攻能在接近结束后恢复。
 func _start_cast_approach(caster: Unit, skill: Dictionary, target_id: int, key: String, command: Dictionary = {}) -> void:
 	_cancel_cast_approach(caster)
 	caster.order_kind = "none"
+	if caster.basic_auto == BasicAuto.AFTER_ARRIVAL:
+		caster.basic_auto = BasicAuto.OFF
 	caster.target_id = -1
 	caster.manual_target_id = -1
 	caster.auto_target_id = -1

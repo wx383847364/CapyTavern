@@ -388,8 +388,10 @@ func _run() -> void:
 	battle._service.store.fail_writes = 1
 	var settle_start := SortieSession.bus().lines.size()
 	var guard := 0
-	while not battle.sim.finished and guard < 4000:
-		battle.sim.step(0.05)
+	var tick := float(battle.sim.config["tick"])
+	var step_limit := ceili((float(battle.sim.config["time_limit"]) + 1.0) / tick)
+	while not battle.sim.finished and guard < step_limit:
+		battle.sim.step(tick)
 		guard += 1
 	await create_timer(0.2).timeout
 	# 实际结束且收到写盘失败才算命中注入；失焦暂停等原因可能耗尽步数而未结算。
@@ -500,8 +502,7 @@ func _frost_sortie_walk(classes: Array) -> bool:
 	_scene.controller.select_target(target.id)
 	var before := target.hp
 	await _press("skill_q")
-	for index in 40:
-		sim.step(0.05)
+	_formal_steps(sim, roundi(2.0 / float(sim.config["tick"])))
 	_check(tag + " 真实 Q 键读条命中并扣 6 蓝", target.hp < before and mage.res == 46.0)
 	if classes.size() == 2:
 		var priest := sim.slot_unit(classes.find("priest"))
@@ -518,21 +519,21 @@ func _frost_sortie_walk(classes: Array) -> bool:
 	root.push_input(motion, true)
 	var origin := mage.pos
 	await _press("skill_e")
-	sim.step(0.05)
+	sim.step(float(sim.config["tick"]))
 	_check(tag + " E 键沿鼠标方向瞬移 6 米并扣 8 蓝",
 		mage.pos.is_equal_approx(origin + Vector2(600, 0)) and mage.res == 38.0, str(mage.pos))
 	# 同一个 Q 快捷键在真实场景显示接近反馈，Esc 走场景输入撤销。
 	mage.pos = Vector2(550, 470)
 	target.pos = Vector2(1550, 470)
 	await _press("skill_q")
-	sim.step(0.05)
+	sim.step(float(sim.config["tick"]))
 	_scene._refresh_view()
 	_check(tag + " 超距 Q 接近且在 HUD 显示等待施法",
 		mage.pos.x > 550.0 and mage.res == 38.0 and _scene._view._toast == "正在接近 · 寒冰箭")
 	if classes.size() == 2 and DisplayServer.get_name() != "headless":
 		await _shot("FROST_2_skill_approach")
 	await _press("cancel_layer")
-	sim.step(0.05)
+	sim.step(float(sim.config["tick"]))
 	_check(tag + " Esc 取消场景中的待施法", mage.cast_approach.is_empty() and mage.cast.is_empty())
 	return true
 
@@ -593,8 +594,10 @@ func _ally_ai_sortie_walk(tag: String, count: int) -> bool:
 			_scene.last_cast_result.get("accepted", false) and _scene.last_cast_result.get("skill_id") == "mage.fire.flame_barrier"
 			and int(_scene.last_cast_result.get("request_seq", -1)) >= 2)
 	var guard := 0
-	while not sim.finished and guard < 3000:
-		sim.step(float(sim.config["tick"]))
+	var tick := float(sim.config["tick"])
+	var step_limit := ceili((float(sim.config["time_limit"]) + 1.0) / tick)
+	while not sim.finished and guard < step_limit:
+		sim.step(tick)
 		guard += 1
 	_check(tag + " 无后续指令的战斗自行结束", sim.finished and sim.result in ["win", "lose"] and front.damage_done > 0.0)
 	var tally := {"auto": 0, "interrupt": 0, "evade": 0, "heal": 0.0, "overheal": 0.0}
@@ -630,7 +633,7 @@ func near_resource(actual: float, expected: float) -> bool:
 	return absf(actual - expected) < 0.00001
 
 
-## 在真实战斗场景用普攻和旋风斩核对受击目标，并保留首帧窗口截图。
+## 在真实战斗场景核对普攻、旋风斩和奥术弹的受击反馈，并保留首帧窗口截图。
 func _hit_feedback_walk() -> void:
 	current_scene.free()
 	current_scene = null
@@ -666,7 +669,7 @@ func _hit_feedback_walk() -> void:
 	sim._damage(mage, second, 10.0, "", false)
 	_check("命中反馈：队友伤害不显示个人闪白或飘字", view._enemy_hits.is_empty() and view._combat_numbers.is_empty())
 	battle.controller.player_right_click(first.pos, first.id)
-	sim.step(0.05)
+	sim.step(float(sim.config["tick"]))
 	battle._refresh_view()
 	var plain: Dictionary = view._enemy_hits.get(first.id, {})
 	_check("命中反馈：普攻只点亮受伤怪且没有暴击环",
@@ -709,7 +712,7 @@ func _hit_feedback_walk() -> void:
 		first_crit["flash_at"] = ring_start
 		var previous_flash := int(first_crit["flash_at"])
 		tank.next_attack_at = 0.0
-		sim.step(0.05)
+		sim.step(float(sim.config["tick"]))
 		_check("命中反馈：连续暴击刷新闪白但不重开短环",
 			first_crit["flash_at"] > previous_flash and first_crit["critical_at"] == ring_start)
 	sim.set_paused(true)
@@ -724,7 +727,7 @@ func _hit_feedback_walk() -> void:
 	tank.next_attack_at = INF
 	mage.next_attack_at = INF
 	sim.config["crit_chance"] = 0.0
-	_formal_steps(sim, 21)
+	_formal_steps(sim, roundi(1.05 / float(sim.config["tick"])))
 	battle.controller.select_target(second.id)
 	battle.controller.player_right_click(Vector2(410, 550))
 	var initial_mana := mage.res
@@ -736,13 +739,14 @@ func _hit_feedback_walk() -> void:
 	_check("奥术弹：新右键移动打断且不扣费或进独立冷却",
 		mage.cast.is_empty() and mage.res == initial_mana and not mage.cd_until.has("w") and second.hp == target_hp)
 	battle.controller.submit_player_skill("w", Vector2.ZERO, false)
-	_formal_steps(sim, 24)
+	_formal_steps(sim, roundi(1.20 / float(sim.config["tick"])))
 	_check("奥术弹：到发射时扣费，飞行期间未伤害或加仇恨",
 		mage.cast.is_empty() and sim._player_projectiles.size() == 1 and mage.res < initial_mana
 		and second.hp == target_hp and float(second.threat.get(mage.id, 0.0)) == initial_threat)
 	battle.controller.select_slot(tank.slot)
 	second.pos = Vector2(1300, 700)
-	_formal_steps(sim, 8)
+	# 保留原用例的 0.4 秒观察窗，避免步长缩短后在飞弹命中前检查。
+	_formal_steps(sim, roundi(0.4 / float(sim.config["tick"])))
 	_check("奥术弹：飞行中目标离开射程仍命中，切人后只见公共冲击",
 		second.hp < target_hp and sim._player_projectiles.is_empty() and view._projectile_impacts.size() == 1
 		and view._combat_numbers.is_empty() and view._enemy_hits.is_empty())
@@ -757,7 +761,7 @@ func _hit_feedback_walk() -> void:
 	battle.controller.player_right_click(first.pos, first.id)
 	first.hp = 1.0
 	tank.next_attack_at = 0.0
-	sim.step(0.05)
+	sim.step(float(sim.config["tick"]))
 	_check("命中反馈：击杀也有反馈，结算立即清理", not first.alive and view._enemy_hits.has(first.id))
 	sim._finish("win", "all_enemies_down")
 	_check("命中反馈：结果页没有残留反馈", view._enemy_hits.is_empty())
@@ -813,6 +817,66 @@ func _battle_key(key: Key, pressed: bool) -> void:
 	root.push_input(event, true)
 
 
+## 真实出征 View 使用 Spine 和地形；对比头顶 A 确认与原右键入队的内容。
+func _formal_attack_aim(tag: String, mage: BattleSim.Unit, enemy: BattleSim.Unit) -> void:
+	var sim: BattleSim = _scene.sim
+	var view: Node2D = _scene.get_node("View")
+	var original_enemy_pos := enemy.pos
+	enemy.pos = Vector2(1110, 550)
+	_scene._refresh_view()
+	var health: Rect2 = view._world_health_rect(view._by_id[enemy.id])
+	var center := health.get_center()
+	var actor: RefCounted = view._spine_actors.get(mage.id)
+	var unit: Dictionary = view._by_id[mage.id].duplicate(true)
+	var spine: Dictionary = view._spine_row(unit).duplicate(true)
+	var original_health: Rect2 = view._world_health_rect(unit)
+	if actor != null:
+		var head: Vector2 = actor.head_top(unit, spine)
+		var skeleton: Object = actor.sprite.call("get_skeleton")
+		var facing: float = skeleton.call("get_scale_x")
+		skeleton.call("set_scale_x", -facing)
+		var mirrored_head: Vector2 = actor.head_top(unit, spine)
+		skeleton.call("set_scale_x", facing)
+		var enlarged := spine.duplicate(true)
+		enlarged["scale"] = float(spine["scale"]) * 2.0
+		_scene._debug_spines[mage.id] = enlarged
+		var enlarged_health: Rect2 = view._world_health_rect(unit)
+		var enlarged_head: Vector2 = actor.head_top(unit, enlarged)
+		_scene._debug_spines.erase(mage.id)
+		_check(tag + " Spine 头顶锚点镜像稳定，血条宽高间距按显示倍率同比变化",
+			head.is_equal_approx(mirrored_head) and enlarged_health.size.is_equal_approx(original_health.size * 2.0)
+			and is_equal_approx(enlarged_head.y - enlarged_health.end.y, (head.y - original_health.end.y) * 2.0))
+	else:
+		_check(tag + " Spine 已实际加载以验证头顶锚点", false)
+	_scene._pointer = center
+	var queued: int = sim._skill_pending.size()
+	_battle_key(KEY_A, true)
+	_battle_key(KEY_A, false)
+	var aim: Dictionary = view._snap.get("basic_attack_aim", {})
+	_check(tag + " A 准星与射程圈跟随悬停怪物，保持原队列",
+		_scene._aim_key == "attack" and aim.get("target") == enemy.id and aim.get("approach") == true
+		and is_equal_approx(float(aim.get("reach", 0.0)), sim.basic_attack_reach(mage, enemy))
+		and sim._skill_pending.size() == queued)
+	_formal_click(view, view.OUTPUT_PANEL.get_center(), MOUSE_BUTTON_LEFT)
+	_check(tag + " A 瞄准不将 HUD 点击变成战场指令", _scene._aim_key == "attack" and sim._skill_pending.size() == queued)
+	_formal_click(view, center, MOUSE_BUTTON_LEFT)
+	_formal_click(view, center, MOUSE_BUTTON_RIGHT)
+	var pending := sim._skill_pending.slice(queued)
+	_check(tag + " A 左键血条与同点右键入队完全相同",
+		pending.size() == 2 and pending[0].kind == "target" and pending[1].kind == "target"
+		and pending[0].payload == pending[1].payload and pending[0].payload.target_id == enemy.id and _scene._aim_key.is_empty())
+	sim._skill_pending.resize(queued)
+	mage.selected_target_id = -1
+	_battle_key(KEY_A, true)
+	_battle_key(KEY_A, false)
+	_battle_key(KEY_P, true)
+	_battle_key(KEY_P, false)
+	_check(tag + " 暂停清理 A 准星和射程圈", sim.paused and _scene._aim_key.is_empty() and not view._snap.has("basic_attack_aim"))
+	_battle_key(KEY_P, true)
+	_battle_key(KEY_P, false)
+	enemy.pos = original_enemy_pos
+
+
 ## 在正式出征复用实际 View、设置和技能队列，覆盖两层血条与按住取消。
 func _formal_target_hud(tag: String, mage: BattleSim.Unit, priest: BattleSim.Unit, enemy: BattleSim.Unit) -> void:
 	var sim: BattleSim = _scene.sim
@@ -831,7 +895,7 @@ func _formal_target_hud(tag: String, mage: BattleSim.Unit, priest: BattleSim.Uni
 	_battle_key(KEY_F2, true)
 	_battle_key(KEY_F2, false)
 	_check(tag + " F2 与数字槽共用操控角色", _scene.controller.selected_slot == priest.slot)
-	_formal_click(view, view._world_label_rect(view._by_id[mage.id]).get_center(), MOUSE_BUTTON_LEFT)
+	_formal_click(view, view._world_health_rect(view._by_id[mage.id]).get_center(), MOUSE_BUTTON_LEFT)
 	_check(tag + " 头顶血条和头像命中治疗目标", priest.selected_target_id == mage.id)
 	mage.hp -= 18.25
 	_scene._refresh_view()
@@ -950,7 +1014,7 @@ func _formal_enemy_spell(tag: String, mage: BattleSim.Unit, caster: BattleSim.Un
 	var before := mage.hp
 	_formal_steps(sim, 1)
 	_check(tag + " 敌方正常读条，尚未激活", caster.cast.get("skill_id") == "shadow_bolt" and not caster.activated)
-	_formal_steps(sim, 41)
+	_formal_steps(sim, roundi(2.05 / float(sim.config["tick"])))
 	_check(tag + " 暗影箭正常命中、扣血并建立实际交战", caster.cast.is_empty() and caster.activated
 		and caster.engaged_allies.has(mage.id) and mage.hp < before)
 
@@ -1027,6 +1091,25 @@ func _formal_walk(tag: String, duo: bool, equipped: bool, win: bool) -> bool:
 	await _shot(tag + "_start")
 	mage.pos = Vector2(510, 330)
 	mage.next_attack_at = 1000.0
+	# 使用正式控制器的真实队列，验证同角色连续点地合并和攻击顺序。
+	var controller: BattleController = _scene.controller
+	controller.player_right_click(Vector2(700, 330))
+	var previous := controller.last_player_move_seq
+	controller.player_right_click(Vector2(420, 330))
+	controller.player_right_click(Vector2.INF)
+	var commands := sim._skill_pending.filter(func(command: Dictionary) -> bool:
+		# 只看本轮真人走位，忽略场景初始化期间可能出现的自动事务。
+		return command.kind == "move")
+	_check(tag + " 正式连续右键只保留最新有效走位",
+		commands.size() == 1 and commands[0].receive_seq > previous and commands[0].payload.pos == Vector2(420, 330))
+	controller.player_right_click(first.pos, first.id)
+	controller.player_right_click(Vector2(700, 330))
+	var queue_size := sim._skill_pending.size()
+	_check(tag + " 正式走位合并不跨右键攻击",
+		queue_size >= 3 and sim._skill_pending[queue_size - 2].kind == "target" and sim._skill_pending[queue_size - 3].kind == "move")
+	# 本段单独验证队列，后续技能用例从原站位与交战状态开始。
+	sim._skill_pending.clear()
+	_formal_attack_aim(tag, mage, first)
 	for index: int in enemies.size():
 		var enemy: BattleSim.Unit = enemies[index]
 		enemy.pos = Vector2(1720, 300 + 170 * index)
@@ -1056,7 +1139,7 @@ func _formal_walk(tag: String, duo: bool, equipped: bool, win: bool) -> bool:
 		and first.threat.is_empty())
 	first.next_attack_at = 1000.0
 	first.pos = Vector2(1490, 330)
-	_formal_steps(sim, 125)
+	_formal_steps(sim, roundi(6.25 / float(sim.config["tick"])))
 	_check(tag + " 盾自然到期且距离不解除交战", mage.shield.is_empty() and first.activated and first.engaged_allies.has(mage.id))
 
 	# 复位到两个真实出生的存活目标，验证右键接既有普攻命令及 Q 的有序范围快照。
@@ -1087,7 +1170,7 @@ func _formal_walk(tag: String, duo: bool, equipped: bool, win: bool) -> bool:
 		# 截图专注于 W 的三个阶段，等上一发 Q 的数字按正常显示寿命退场。
 		await create_timer(0.75).timeout
 		_scene._refresh_view()
-	_formal_steps(sim, 21)
+	_formal_steps(sim, roundi(1.05 / float(sim.config["tick"])))
 	var fireball_button: Rect2 = view.call("_skill_rect", 1)
 	var hp_before_fireball := first.hp
 	var threat_before_fireball := float(first.threat.get(mage.id, 0.0))
@@ -1096,7 +1179,7 @@ func _formal_walk(tag: String, duo: bool, equipped: bool, win: bool) -> bool:
 	_check(tag + " W 先读条，未扣血或进入独立冷却", mage.cast.get("skill_id") == "mage.fire.fireball"
 		and first.hp == hp_before_fireball and not mage.skill_ready_at.has("mage.fire.fireball"))
 	if tag == "F1_solo":
-		_formal_steps(sim, 10)
+		_formal_steps(sim, roundi(0.50 / float(sim.config["tick"])))
 		_scene._refresh_view()
 		await _shot("H03_fireball_cast")
 		# 从真实右键入口提交移动，验证固定步先消费移动，再处理届满读条。
@@ -1106,7 +1189,7 @@ func _formal_walk(tag: String, duo: bool, equipped: bool, win: bool) -> bool:
 			and _scene.last_cast_result.get("reason") == "CAST_INTERRUPTED" and not mage.skill_ready_at.has("mage.fire.fireball"))
 		_formal_click(view, fireball_button.get_center(), MOUSE_BUTTON_LEFT)
 		_formal_steps(sim, 1)
-	_formal_steps(sim, 24)
+	_formal_steps(sim, roundi(1.20 / float(sim.config["tick"])))
 	_check(tag + " W 发射支付费用，但飞行时未加仇恨", mage.cast.is_empty() and sim._player_projectiles.size() == 1
 		and mage.skill_ready_at.has("mage.fire.fireball") and first.hp == hp_before_fireball
 		and float(first.threat.get(mage.id, 0.0)) == threat_before_fireball)
@@ -1115,7 +1198,7 @@ func _formal_walk(tag: String, duo: bool, equipped: bool, win: bool) -> bool:
 		_formal_steps(sim, 2)
 		_scene._refresh_view()
 		await _shot("H04_fireball_flight")
-	while sim.time + 0.05 < flight_due - 0.0000000001:
+	while sim.time + float(sim.config["tick"]) < flight_due - 0.0000000001:
 		_formal_steps(sim, 1)
 	var ball := _formal_cast(tag, "mage.fire.fireball")
 	if ball.is_empty():
@@ -1126,7 +1209,7 @@ func _formal_walk(tag: String, duo: bool, equipped: bool, win: bool) -> bool:
 	if tag == "F1_solo":
 		await RenderingServer.frame_post_draw
 		_check(tag + " 保存火球命中帧", root.get_texture().get_image().save_png(_dir.path_join("H05_fireball_impact.png")) == OK)
-	_formal_steps(sim, 21)
+	_formal_steps(sim, roundi(1.05 / float(sim.config["tick"])))
 	var evocation_button: Rect2 = view.call("_skill_rect", 3)
 	_formal_click(view, evocation_button.get_center(), MOUSE_BUTTON_LEFT)
 	var echo := _formal_cast(tag, "mage.fire.evocation")

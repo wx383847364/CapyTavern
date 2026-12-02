@@ -28,6 +28,7 @@ var _ground: Node2D
 var _captain_spine: Node2D
 var _captain_class := ""
 var _captain_animation := ""
+var _captain_request := ""
 var _captain_facing := 1
 
 
@@ -112,11 +113,12 @@ func render(snapshot: Dictionary, toast: String, members: int, delta: float = 0.
 	_in_front_of_captain.clear()
 	_captain_fully_covered = false
 	var has_captain := bool(snapshot.get("has_captain", false))
+	_update_captain_spine(String(snapshot["class_id"]) if has_captain else "", walking, delta)
 	if has_captain:
 		var feet: Vector2 = snapshot["pos"]
 		# 预筛范围含角色本体、头顶名牌与脚下的点击圆。远处物件无需约束角色顺序。
 		var reach_x := maxf(60.0, _captain_radius)
-		var reach_up := _captain_radius * 2.0 + 30.0
+		var reach_up := maxf(_captain_radius * 2.0, feet.y - _captain_head_y()) + 30.0
 		var actor_rect := Rect2(feet - Vector2(reach_x, reach_up), Vector2(reach_x * 2.0, reach_up + _captain_radius))
 		for item in _scenery:
 			var rect: Rect2 = item["rect"]
@@ -136,7 +138,6 @@ func render(snapshot: Dictionary, toast: String, members: int, delta: float = 0.
 	_in_front_of_captain.append_array(_foreground)
 	if has_captain:
 		_captain_fully_covered = _covers_captain(_captain_center())
-	_update_captain_spine(String(snapshot["class_id"]) if has_captain else "", walking, delta)
 	_ground.queue_redraw()
 	queue_redraw()
 
@@ -173,7 +174,8 @@ func _update_captain_spine(class_id: String, walking: bool, delta: float) -> voi
 			_captain_spine.queue_free()
 		_captain_class = class_id
 		_captain_animation = ""
-		_captain_spine = CharacterSpine.create(spine)
+		_captain_request = ""
+		_captain_spine = CharacterSpine.create(class_id, spine) if not class_id.is_empty() else null
 		if _captain_spine != null:
 			_captain_spine.show_behind_parent = true
 			add_child(_captain_spine)
@@ -184,16 +186,17 @@ func _update_captain_spine(class_id: String, walking: bool, delta: float) -> voi
 	if not is_zero_approx(horizontal):
 		_captain_facing = 1 if horizontal > 0.0 else -1
 	_captain_spine.position = _snapshot["pos"]
-	_captain_spine.scale = Vector2.ONE * (_captain_radius * 2.0 / CharacterSpine.SOURCE_HEIGHT * float(spine.get("scale", 1.0)))
+	_captain_spine.scale = Vector2.ONE * CharacterSpine.display_scale(class_id, _captain_radius, spine)
 	_captain_spine.call("get_skeleton").call("set_scale_x", float(_captain_facing))
 	var animation := "walk" if walking else "idle"
-	if animation != _captain_animation:
-		_captain_spine.call("get_animation_state").call("set_animation", animation, true, 0)
-		_captain_animation = animation
-		# 动作首帧先应用姿势，避免队长切换时闪过默认皮肤或上个动作。
-		delta = 0.0
-	# 只调 walk，idle 随原渲染时间推进。
-	var rate := float(spine.get("run_speed", 1.0)) if walking else 1.0
+	if animation != _captain_request:
+		_captain_request = animation
+		if animation != _captain_animation and CharacterSpine.animation_duration(_captain_spine, class_id, String(spine["asset_path"]), animation) > 0.0:
+			_captain_spine.call("get_animation_state").call("set_animation", animation, true, 0)
+			_captain_animation = animation
+			# 先显示动作首帧，缺动作时保留当前有效轨道和它的播放倍率。
+			delta = 0.0
+	var rate := float(spine.get("run_speed", 1.0)) if _captain_animation == "walk" else 1.0
 	_captain_spine.call("update_skeleton", delta * rate)
 
 
@@ -207,6 +210,14 @@ func _draw_ground() -> void:
 		_ground.draw_texture(item["texture"], (item["rect"] as Rect2).position)
 
 
+## 按实际显示倍率定位稳定头顶，缺资源时沿用占位圆的上沿。
+func _captain_head_y() -> float:
+	var feet: Vector2 = _snapshot["pos"]
+	if _captain_spine != null and CharacterSpine.HEAD_TOP.has(_captain_class):
+		return feet.y + float(CharacterSpine.HEAD_TOP[_captain_class]) * _captain_spine.scale.y
+	return feet.y - _captain_radius * 2.0
+
+
 ## 原占位和队长名牌仍参与前景遮挡，交互名称及提示绘制在世界画面之上。
 func _draw() -> void:
 	var has_captain := bool(_snapshot.get("has_captain", false))
@@ -214,7 +225,9 @@ func _draw() -> void:
 		if _captain_spine == null:
 			_draw_captain()
 		if not _captain_fully_covered:
-			_text(_captain_center() + Vector2(-60, -_captain_radius - 10), "队长", 16, Color.WHITE, 120.0, HORIZONTAL_ALIGNMENT_CENTER)
+			# 名牌跟随站姿标尺，走路和待机切换时保持在头顶上方。
+			var feet: Vector2 = _snapshot["pos"]
+			_text(Vector2(feet.x - 60.0, _captain_head_y() - 10.0), "队长", 16, Color.WHITE, 120.0, HORIZONTAL_ALIGNMENT_CENTER)
 	for item in _in_front_of_captain:
 		draw_texture(item["texture"], (item["rect"] as Rect2).position)
 	if has_captain and _captain_fully_covered:

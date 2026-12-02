@@ -15,6 +15,7 @@ const SaveService := preload("res://scripts/data/save_service.gd")
 const TavernRoster := preload("res://scripts/tavern/tavern_roster.gd")
 const TavernUi := preload("res://scenes/ui/tavern_ui.gd")
 const RoleDebugPanel := preload("res://scenes/ui/role_debug_panel.gd")
+const RoleDebugStore := preload("res://scripts/data/role_debug_store.gd")
 const BalanceLoader := preload("res://scripts/data/balance_loader.gd")
 const StageText := preload("res://scripts/data/stage_text.gd")
 const SortieSession := preload("res://scripts/tavern/sortie_session.gd")
@@ -25,7 +26,7 @@ const BattleConfig := preload("res://scripts/battle/battle_config.gd")
 const BATTLE_SCENE := "res://scenes/battle/battle.tscn"
 
 const LOG_PATH := "user://tavern_log.jsonl"
-const TICK := 0.05
+const TICK := 1.0 / 60.0
 
 var sim: TavernSim
 var events: TavernEvents
@@ -44,6 +45,7 @@ var _class_colors: Dictionary = {}
 var _role_rows: Dictionary = {}
 var _debug_spines: Dictionary[String, Dictionary] = {}
 var _role_debug: RoleDebugPanel
+var _debug_store: RoleDebugStore
 var _loading: bool = false
 var _accept_direction := true
 var _panel_sync_queued := false
@@ -96,11 +98,15 @@ func _ready() -> void:
 	ui = TavernUi.new()
 	add_child(ui)
 	ui.setup(roster)
+	_debug_store = RoleDebugStore.new()
+	_debug_store.load_saved()
+	_debug_store.writeback_finished.connect(_on_debug_writeback_finished)
 	_role_debug = RoleDebugPanel.new()
 	_role_debug.name = "RoleDebug"
 	add_child(_role_debug)
 	_role_debug.value_changed.connect(_on_debug_value_changed)
 	_role_debug.restore_requested.connect(_on_debug_restore)
+	_role_debug.writeback_requested.connect(_on_debug_writeback)
 	_role_debug.input_boundary_changed.connect(_on_debug_input_boundary)
 	ui.open_requested.connect(_on_open_requested)
 	ui.close_requested.connect(_on_close_requested)
@@ -118,6 +124,7 @@ func _ready() -> void:
 	if int(service.state["captainSlot"]) >= 0:
 		var class_id: String = (service.state["slots"] as Array)[int(service.state["captainSlot"])]
 		sim.spawn_captain(class_id, sim.default_pos())
+		_apply_debug_override(class_id)
 	_refresh_view()
 	_show_return_notice()
 
@@ -145,6 +152,8 @@ func refresh_party() -> void:
 	elif sim.captain_class != class_id:
 		controller.movement.interrupt()
 		sim.swap_captain_class(class_id)
+	if sim.has_captain:
+		_apply_debug_override(sim.captain_class)
 
 
 func _save_path() -> String:
@@ -345,10 +354,12 @@ func _sync_role_debug(spine: Dictionary, force: bool = false) -> void:
 	}, force)
 
 
-## 只改仍为当前队长的角色；移动立即用新值，表现使用独立的配置副本。
+## 只改仍为当前队长且为本场已确认的角色；先落本机，失败时界面不显示已保存。
 func _on_debug_value_changed(class_id: String, key: String, value: float) -> void:
 	if not sim.has_captain or sim.captain_class != class_id:
 		return
+	var column := _debug_column(key)
+	var saved := _debug_store.set_value(class_id, column, value)
 	if key == "speed":
 		sim.debug_speeds[class_id] = value
 	else:
@@ -356,16 +367,71 @@ func _on_debug_value_changed(class_id: String, key: String, value: float) -> voi
 		spine[key] = value
 		_debug_spines[class_id] = spine
 	_refresh_view()
+	# 状态放在刷新之后，避免本帧补建目标时把结果覆盖成默认提示。
+	if saved:
+		_role_debug.show_status("已保存本机（%s）" % class_id, "ok")
+	else:
+		_role_debug.show_status(_debug_store.last_save_error, "error")
 
 
-## 删除当前队长的临时覆盖，速度、动作和缩放重新读取角色表默认值。
+## 删除当前队长的本机覆盖，速度、动作和缩放重新读取角色表默认值。
 func _on_debug_restore(class_id: String) -> void:
 	if not sim.has_captain or sim.captain_class != class_id:
+		return
+	if not _debug_store.clear_role(class_id):
+		_role_debug.show_status(_debug_store.last_save_error, "error")
 		return
 	sim.debug_speeds.erase(class_id)
 	_debug_spines.erase(class_id)
 	_sync_role_debug(_captain_spine(), true)
 	_refresh_view()
+	_role_debug.show_status("已恢复本机默认值（%s）" % class_id, "ok")
+
+
+## 面板值已确认，交给存储按本机表格回填；Web 先等用户在浏览器里选表。
+func _on_debug_writeback(class_id: String) -> void:
+	# 只回填本场景调过的列：大厅不动战斗移速，战斗不动大厅移速。
+	var result := _debug_store.writeback(class_id, RoleDebugStore.TAVERN_COLUMNS)
+	if bool(result.get("pending", false)):
+		_role_debug.show_status(String(result.get("message", "")), "info")
+
+
+## 回填最终结果统一经信号回来，本机与浏览器两条路径共用一处显示。
+func _on_debug_writeback_finished(result: Dictionary) -> void:
+	if _role_debug == null:
+		return
+	_role_debug.show_status(String(result.get("message", "")), "ok" if bool(result.get("ok", false)) else "error")
+
+
+## 面板键与表格列一一对应，大厅移速只写本场景那一列。
+func _debug_column(key: String) -> String:
+	match key:
+		"speed":
+			return "tavern_speed"
+		"run_speed":
+			return "spine.run_speed"
+		_:
+			return "spine.scale"
+
+
+## 场景载入和换人时套用本机覆盖；表内默认值仍由角色行提供。
+func _apply_debug_override(class_id: String) -> void:
+	if _debug_store == null or class_id.is_empty():
+		return
+	var override := _debug_store.override_for(class_id)
+	if override.is_empty():
+		return
+	sim.debug_speeds.erase(class_id)
+	_debug_spines.erase(class_id)
+	if override.has("tavern_speed"):
+		sim.debug_speeds[class_id] = float(override["tavern_speed"])
+	if override.has("spine.run_speed") or override.has("spine.scale"):
+		var spine: Dictionary = (_role_rows.get(class_id, {}).get("spine", {}) as Dictionary).duplicate()
+		if override.has("spine.run_speed"):
+			spine["run_speed"] = float(override["spine.run_speed"])
+		if override.has("spine.scale"):
+			spine["scale"] = float(override["spine.scale"])
+		_debug_spines[class_id] = spine
 
 
 ## 开关工具和编辑边界只结束持续方向，已接受的点地指令仍在执行。
@@ -393,10 +459,10 @@ func _geometry_problems(layout: Dictionary) -> PackedStringArray:
 func _process(delta: float) -> void:
 	if sim == null:
 		return
-	# 帧时间太长时最多补 5 步，避免卡顿后瞬移
-	_accumulator = minf(_accumulator + delta, TICK * 5.0)
-	while _accumulator >= TICK:
-		_accumulator -= TICK
+	# 上限保留 250 毫秒游戏时间，独立于每秒固定步数。
+	_accumulator = minf(_accumulator + delta, 0.25)
+	while _accumulator + 0.0000000001 >= TICK:
+		_accumulator = maxf(0.0, _accumulator - TICK)
 		var corners := PackedVector2Array()
 		_stepping = true
 		controller.update_direction(_can_move_direction())
@@ -457,7 +523,12 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event.is_action_pressed("click_primary"):
 		_on_left_click(_event_pos(event))
 	elif event.is_action_pressed("click_secondary"):
-		_show_result(controller.on_right_click(_event_pos(event)))
+		var result := controller.on_right_click(_event_pos(event))
+		if result["ok"] and _motion != null:
+			var from := _motion.move_origin()
+			var to := sim.preview_ground_move(from, TICK)
+			_motion.predict_move(from, to, sim.destination, TICK, sim.path_revision)
+		_show_result(result)
 
 
 ## 鼠标事件自带的位置换成场景坐标（不读全局鼠标位置，注入事件和失焦时也准）。
@@ -525,12 +596,25 @@ func _refresh_view(delta: float = 0.0) -> void:
 			_motion = MotionTrack.new(sim.get_instance_id(), sim.captain_generation, 0)
 			_motion.record(sim.time, sim.captain_pos, 0)
 			_display_pos = sim.captain_pos
+		if not _motion.prediction.is_empty():
+			var prediction := _motion.prediction
+			var current: bool = _can_move_direction() and sim.path_revision == prediction.sequence
+			_display_pos = _motion.move_position(_accumulator, current and not sim.path.is_empty())
+			# 一步内抵达仍画一次落点反馈；此时动画由本步实际位移决定。
+			if current and sim.path.is_empty() and sim.captain_pos == prediction.goal and Engine.get_frames_drawn() == prediction.frame:
+				snapshot["moving"] = true
+			if not _motion.prediction.is_empty():
+				var offset: Vector2 = prediction.to - prediction.from
+				if not offset.is_zero_approx():
+					snapshot["facing"] = offset.angle()
+					walking = true
+		_motion.displayed = _display_pos
 		snapshot["pos"] = _display_pos
 		snapshot["spine"] = _captain_spine()
 		# 显示轨迹最后一步涵盖点地、方向键及摇杆，贴墙未迈步时保持待机。
 		if snapshot["panel"] == "" and _motion.samples.size() == 2:
 			var previous: Vector2 = _motion.samples[0]["pos"]
-			walking = not previous.is_equal_approx(_motion.samples[1]["pos"])
+			walking = walking or not previous.is_equal_approx(_motion.samples[1]["pos"])
 	else:
 		_motion = null
 	_view.call("render", snapshot, _toast, service.members().size() if service != null else 0, delta, walking)

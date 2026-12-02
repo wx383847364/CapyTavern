@@ -12,6 +12,7 @@ const BattleController := preload("res://scripts/input/battle_controller.gd")
 const DisplayOptionsScript := preload("res://scripts/input/display_options.gd")
 const BattleViewScript := preload("res://scenes/ui/battle_view.gd")
 const RoleDebugPanel := preload("res://scenes/ui/role_debug_panel.gd")
+const RoleDebugStore := preload("res://scripts/data/role_debug_store.gd")
 const BattleBot := preload("res://scripts/input/battle_bot.gd")
 const SaveStore := preload("res://scripts/data/save_store.gd")
 const SaveService := preload("res://scripts/data/save_service.gd")
@@ -22,12 +23,13 @@ const LOG_PATH := "user://battle_log.jsonl"
 const MAIN_SCENE := "res://scenes/main.tscn"
 const SLOT_ACTIONS: Array[String] = ["slot_1", "slot_2", "slot_3", "slot_4"]
 const SKILL_ACTIONS := {"skill_q": "q", "skill_w": "w", "skill_e": "e", "skill_r": "r"}
+const BASIC_AIM := "attack"
 
 var sim: BattleSim
 var events: BattleEvents
 var controller: BattleController
 var bot: BattleBot
-var _tick: float = 0.05
+var _tick: float = 1.0 / 60.0
 var _accumulator: float = 0.0
 var _local_tracks: Dictionary[int, MotionTrack] = {}
 var _remote_tracks: Dictionary[int, MotionTrack] = {}
@@ -38,8 +40,9 @@ var _toast: String = ""
 var _toast_until_ms: int = 0
 var _config: Dictionary = {}
 var _role_debug: RoleDebugPanel
-# 真实移速在各 Unit 上，呈现参数按单位 ID 单独保存并提供给 View。
-var _debug_spines: Dictionary[int, Dictionary] = {}
+# 真实移速在各 Unit 上；呈现参数按职业保存，供同职业的所有单位共用。
+var _debug_spines: Dictionary[String, Dictionary] = {}
+var _debug_store: RoleDebugStore
 var _leaving: bool = false
 ## 出征进来的战斗（P4）：结算写存档，回酒馆。
 var _service: SaveService = null
@@ -127,19 +130,27 @@ func _ready() -> void:
 	if use_formal:
 		events.cast_resolved.connect(_on_formal_cast)
 		sim.publish_formal_start()
+	_debug_store = RoleDebugStore.new()
+	_debug_store.load_saved()
+	_debug_store.writeback_finished.connect(_on_debug_writeback_finished)
 	_role_debug = RoleDebugPanel.new()
 	_role_debug.name = "RoleDebug"
 	add_child(_role_debug)
 	_role_debug.value_changed.connect(_on_debug_value_changed)
 	_role_debug.restore_requested.connect(_on_debug_restore)
+	_role_debug.writeback_requested.connect(_on_debug_writeback)
 	_role_debug.input_boundary_changed.connect(_on_debug_input_boundary)
+	_apply_debug_overrides()
 	_view.set("role_rows", _config["classes"])
-	_view.set("debug_spines", _debug_spines)
+	_view.set("debug_spines", _spines_by_unit())
 	if sim.player_controls:
 		events.health_effect_applied.connect(_on_health_effect_applied)
 		events.selection_changed.connect(_on_feedback_selection)
 	events.command_rejected.connect(_on_rejected)
 	events.basic_attack_started.connect(Callable(_view, "record_basic_attack"))
+	events.damage_dealt.connect(_on_spine_damage)
+	events.skill_cast.connect(_on_spine_cast)
+	events.unit_downed.connect(_on_spine_down)
 	events.battle_ended.connect(_on_ended)
 	if BattleLaunch.from_tavern:
 		var table := ItemsTable.new()
@@ -182,8 +193,8 @@ func _process(delta: float) -> void:
 	if sim == null or _leaving:
 		return
 	_accumulator += minf(delta, 0.25)
-	while _accumulator >= _tick:
-		_accumulator -= _tick
+	while _accumulator + 0.0000000001 >= _tick:
+		_accumulator = maxf(0.0, _accumulator - _tick)
 		_stepping = true
 		if controller.update_direction(_can_move_direction()) and not _aim_key.is_empty():
 			# 主动走位接管尚未提交的瞄准，松开技能键不会再发出旧指令。
@@ -194,6 +205,10 @@ func _process(delta: float) -> void:
 		_stepping = false
 		if sim.time != _completed_time:
 			_record_positions()
+	if _aim_key == BASIC_AIM:
+		var aiming_actor := controller.selected_unit()
+		if sim.paused or aiming_actor == null or not aiming_actor.alive:
+			_cancel_aim()
 	_sample_positions()
 	_refresh_view(false, minf(delta, 0.25))
 
@@ -273,6 +288,10 @@ func _refresh_view(final_frame: bool = false, animation_delta: float = 0.0) -> v
 			if not _remote_tracks.has(id):
 				_display_positions[id] = actor.pos
 		unit["pos"] = _display_positions[id]
+		unit["selectable"] = actor.selectable
+		if not track.prediction.is_empty():
+			_apply_move_preview(unit, actor, track)
+		track.displayed = unit["pos"]
 	if sim.player_controls:
 		var actor := controller.selected_unit()
 		if actor != null and not actor.cast.is_empty() and _skill_result_notice == "技能已入队":
@@ -284,13 +303,46 @@ func _refresh_view(final_frame: bool = false, animation_delta: float = 0.0) -> v
 				_skill_result_notice = ""
 			text = "正在接近 · %s" % actor.cast_approach["name"]
 		var target := controller.target_for(actor)
-		var aim := controller.aim_view(_aim_key, _pointer, _pointer_is_ground()) if not _aim_key.is_empty() else {}
+		var aim := controller.aim_view(_aim_key, _pointer, _pointer_is_ground()) if not _aim_key.is_empty() and _aim_key != BASIC_AIM else {}
 		frame["player_hud"] = {"target": target.id if target != null else -1,
 			"heal_preview": sim.player_heal_preview(actor, target),
 			"prefs": controller.preferences, "settings": _settings_open, "aim": aim,
 			"display": _display_options.limits() if _settings_open and _display_options != null else {}}
+	if _aim_key == BASIC_AIM:
+		var hit := _pointer_hit(_pointer)
+		var target_id := int(hit.get("id", -1)) if hit.get("kind") == "world_target" else -1
+		frame["basic_attack_aim"] = controller.basic_attack_view(target_id)
 	_view.call("render", frame, controller.selected_slot, text, ProjectSettings.globalize_path(LOG_PATH), animation_delta)
 	_sync_role_debug()
+
+
+## 只修改选中人物的画面快照；换人、失焦或指令接管即回到权威轨道。
+func _apply_move_preview(unit: Dictionary, actor: BattleSim.Unit, track: MotionTrack) -> void:
+	var prediction := track.prediction
+	var follows_order: bool = actor.order_kind == "move" and actor.order_pos == prediction.goal and actor.cast.is_empty() and actor.cast_approach.is_empty()
+	if sim.formal_skill_sortie and sim.time <= float(prediction.at):
+		follows_order = not sim._skill_pending.is_empty() and sim._skill_pending.back().receive_seq == prediction.sequence
+	var can_preview := actor == controller.selected_unit() and _can_move_direction() and not _remote_tracks.has(actor.id) and sim._player_move_block(actor).is_empty()
+	if sim.time > float(prediction.at) and actor.moved_at_step != sim._motion_step:
+		follows_order = false
+	# 一步内到点也给本次点击一次落点反馈，并立即用结算位置绘制本体。
+	var reached: bool = can_preview and Engine.get_frames_drawn() == prediction.frame and actor.motion_revision == prediction.revision and actor.order_kind == "none" and actor.cast.is_empty() and actor.order_pos == prediction.goal and sim.time > float(prediction.at) and actor.pos.distance_to(prediction.goal) <= 3.001
+	var pos := track.move_position(_accumulator, can_preview and follows_order)
+	if _remote_tracks.has(actor.id):
+		return
+	unit["pos"] = pos
+	_display_positions[actor.id] = pos
+	if reached or not track.prediction.is_empty():
+		unit["order_kind"] = "move"
+		unit["order_pos"] = prediction.goal
+	if not track.prediction.is_empty():
+		var delta: Vector2 = prediction.to - prediction.from
+		if not delta.is_zero_approx():
+			unit["motion"]["moving"] = true
+			if not is_zero_approx(delta.x):
+				var facing := 1 if delta.x > 0.0 else -1
+				unit["motion"]["facing"] = facing
+				unit["motion"]["preview_facing"] = facing
 
 
 ## 只允许调本场当前选中的存活可控友方，暂停时也可为恢复后的移动预设数值。
@@ -301,9 +353,21 @@ func _role_debug_target() -> BattleSim.Unit:
 	return unit if unit != null and unit.alive and unit.controllable and unit.side == "ally" else null
 
 
-## 默认配置只读；每个单位的视觉参数可有本场独立覆盖。
+## 默认配置只读；视觉覆盖按职业共享，同职业的多个单位一起生效。
 func _unit_spine(unit: BattleSim.Unit) -> Dictionary:
-	return _debug_spines.get(unit.id, _config["classes"][unit.kind].get("spine", {}))
+	return _debug_spines.get(unit.kind, _config["classes"][unit.kind].get("spine", {}))
+
+
+## 把按职业保存的覆盖映射成视图使用的按单位 ID 表。
+func _spines_by_unit() -> Dictionary[int, Dictionary]:
+	var out: Dictionary[int, Dictionary] = {}
+	if sim == null:
+		return out
+	for id: int in sim.units:
+		var unit: BattleSim.Unit = sim.units[id]
+		if _debug_spines.has(unit.kind):
+			out[id] = _debug_spines[unit.kind]
+	return out
 
 
 ## 跟随选人和倒地状态刷新目标，显示当前单位的实际速度和视觉倍率。
@@ -315,42 +379,123 @@ func _sync_role_debug(force: bool = false) -> void:
 		_role_debug.show_target("", "", {})
 		return
 	var spine := _unit_spine(unit)
-	_role_debug.show_target(str(unit.id), "当前友方 · %s" % unit.display_name, {
+	_role_debug.show_target(str(unit.kind), "当前友方 · %s" % unit.display_name, {
 		"speed": unit.speed,
 		"run_speed": spine.get("run_speed", 1.0),
 		"scale": spine.get("scale", 1.0),
 	}, force)
 
 
-## 即时写入当前选中单位的移动速度或视觉覆盖，过期目标请求直接忽略。
-func _on_debug_value_changed(target_id: String, key: String, value: float) -> void:
+## 目标以职业为键：先落本机，写失败时界面不显示已保存，过期目标忽略。
+func _on_debug_value_changed(role_id: String, key: String, value: float) -> void:
 	var unit := _role_debug_target()
-	if unit == null or str(unit.id) != target_id:
+	if unit == null or unit.kind != role_id:
 		return
+	var saved := _debug_store.set_value(role_id, _debug_column(key), value)
 	if key == "speed":
 		unit.speed = value
 	else:
 		var spine := _unit_spine(unit).duplicate()
 		spine[key] = value
-		_debug_spines[unit.id] = spine
+		_debug_spines[unit.kind] = spine
+		_view.set("debug_spines", _spines_by_unit())
 	_refresh_view()
+	# 状态放在刷新之后，避免本帧补建目标时把结果覆盖成默认提示。
+	if saved:
+		_role_debug.show_status("已保存本机（%s）" % role_id, "ok")
+	else:
+		_role_debug.show_status(_debug_store.last_save_error, "error")
 
 
-## 从本场角色表恢复实际移速，用同表的 Spine 默认值重绘当前单位。
-func _on_debug_restore(target_id: String) -> void:
+## 清掉该职业的本机覆盖，移速回到本场角色表，视觉参数回到表内默认。
+func _on_debug_restore(role_id: String) -> void:
 	var unit := _role_debug_target()
-	if unit == null or str(unit.id) != target_id:
+	if unit == null or unit.kind != role_id:
+		return
+	if not _debug_store.clear_role(role_id):
+		_role_debug.show_status(_debug_store.last_save_error, "error")
 		return
 	unit.speed = float(_config["classes"][unit.kind]["speed"])
-	_debug_spines.erase(unit.id)
+	_debug_spines.erase(unit.kind)
+	_view.set("debug_spines", _spines_by_unit())
 	_sync_role_debug(true)
 	_refresh_view()
+	_role_debug.show_status("已恢复本机默认值（%s）" % role_id, "ok")
+
+
+## 面板值已确认，交给存储回填本机表格；Web 先等用户在浏览器里选表。
+func _on_debug_writeback(role_id: String) -> void:
+	# 只回填本场景调过的列：大厅不动战斗移速，战斗不动大厅移速。
+	var result := _debug_store.writeback(role_id, RoleDebugStore.BATTLE_COLUMNS)
+	if bool(result.get("pending", false)):
+		_role_debug.show_status(String(result.get("message", "")), "info")
+
+
+## 回填最终结果统一经信号回来，本机与浏览器两条路径共用一处显示。
+func _on_debug_writeback_finished(result: Dictionary) -> void:
+	if _role_debug == null:
+		return
+	_role_debug.show_status(String(result.get("message", "")), "ok" if bool(result.get("ok", false)) else "error")
+
+
+## 面板键与表格列一一对应，战斗场景只写战斗移速那一列。
+func _debug_column(key: String) -> String:
+	match key:
+		"speed":
+			return "speed"
+		"run_speed":
+			return "spine.run_speed"
+		_:
+			return "spine.scale"
+
+
+## 进场时套用本机覆盖，保证换场景后数值与上一场一致。
+func _apply_debug_overrides() -> void:
+	if sim == null:
+		return
+	for id: int in sim.units:
+		var unit: BattleSim.Unit = sim.units[id]
+		if unit.side != "ally":
+			continue
+		var override := _debug_store.override_for(unit.kind)
+		if override.is_empty():
+			continue
+		if override.has("speed"):
+			unit.speed = float(override["speed"])
+		if override.has("spine.run_speed") or override.has("spine.scale"):
+			var spine: Dictionary = (_config["classes"][unit.kind].get("spine", {}) as Dictionary).duplicate()
+			if override.has("spine.run_speed"):
+				spine["run_speed"] = float(override["spine.run_speed"])
+			if override.has("spine.scale"):
+				spine["scale"] = float(override["spine.scale"])
+			_debug_spines[unit.kind] = spine
 
 
 ## 进入或退出调参交互时，持续输入等待松手，旧瞄准不会随录入按键释放。
 func _on_debug_input_boundary() -> void:
 	controller.interrupt_direction()
 	_cancel_aim()
+
+
+## 实际扣血才通知友方受击，表现层按角色资源决定是否播放。
+func _on_spine_damage(_source_id: int, target_id: int, amount: float, _skill_id: String, _critical: bool, _hp_after: float) -> void:
+	var target: BattleSim.Unit = sim.units.get(target_id)
+	if not _leaving and amount > 0.0 and target != null and target.side == "ally":
+		_view.call("record_spine_reaction", target_id, "hit")
+
+
+## 普通战斗和正式寒霜共用技能施放事件，瞄准与拒绝不触发。
+func _on_spine_cast(unit_id: int, _skill_id: String, _target_id: int, _cost: int, _cd_until: float) -> void:
+	var unit: BattleSim.Unit = sim.units.get(unit_id)
+	if not _leaving and unit != null and unit.side == "ally" and unit.alive:
+		_view.call("record_spine_reaction", unit_id, "cast")
+
+
+## 将友方真实倒地交给表现层，由当前资源决定播放或恢复占位。
+func _on_spine_down(unit_id: int, _by_id: int) -> void:
+	var unit: BattleSim.Unit = sim.units.get(unit_id)
+	if not _leaving and unit != null and unit.side == "ally":
+		_view.call("record_spine_reaction", unit_id, "death")
 
 
 ## 实际命中时按当前操控身份筛选个人反馈，飞弹冲击供全队观察。
@@ -369,8 +514,9 @@ func _on_health_effect_applied(source_id: int, target_id: int, amount: float, he
 		_view.call("show_enemy_hit", target_id, critical)
 
 
-## 切人清理个人闪白与飘字，场上飞弹继续显示。
+## 切人退出瞄准并清理个人反馈，场上飞弹继续显示。
 func _on_feedback_selection(_slot: int) -> void:
+	_cancel_aim()
 	_skill_result_notice = ""
 	_toast = ""
 	_view.call("clear_enemy_hits")
@@ -454,14 +600,26 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event.is_action_pressed("click_primary") and _view.call("hit_test", _event_pos(event)).get("kind", "") == "back":
 			_back_to_main()
 		return
+	# A 使用战斗内按键，既有方向移动仍由箭头和摇杆处理。
+	if event is InputEventKey and event.pressed and not event.ctrl_pressed and not event.meta_pressed and not event.alt_pressed and (event.physical_keycode == KEY_A or (event.physical_keycode == 0 and event.keycode == KEY_A)):
+		_toggle_basic_aim()
+		_refresh_view()
+		return
 	if sim.player_controls:
 		_player_input(event)
+		return
+	if event is InputEventMouse:
+		_pointer = _event_pos(event)
+	if event.is_action_pressed("cancel_layer") and _aim_key == BASIC_AIM:
+		_cancel_aim()
+		_refresh_view()
 		return
 	if event.is_action_pressed("click_primary"):
 		_on_click(_event_pos(event), false)
 	elif event.is_action_pressed("click_secondary"):
 		_on_click(_event_pos(event), true)
 	elif event.is_action_pressed("pause"):
+		_cancel_aim()
 		controller.interrupt_direction()
 		controller.toggle_pause()
 	# 选人通知可同步离场；不能继续用已解绑控制器处理本事件的其他动作。
@@ -469,13 +627,17 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	for index in SLOT_ACTIONS.size():
 		if event.is_action_pressed(SLOT_ACTIONS[index]):
+			var previous := controller.selected_slot
 			controller.select_slot(index)
+			if controller != null and controller.selected_slot != previous:
+				_cancel_aim()
 			if _skill_validation_mode and not _skill_validation_current():
 				return
 	for action: String in SKILL_ACTIONS:
 		if event.is_action_pressed(action):
+			_cancel_aim()
 			_submit_skill(String(SKILL_ACTIONS[action]))
-	if _skill_validation_mode:
+	if _skill_validation_mode or _aim_key == BASIC_AIM:
 		_refresh_view()
 
 
@@ -486,38 +648,63 @@ func _event_pos(event: InputEvent) -> Vector2:
 	return Vector2(-1.0, -1.0)
 
 
+## 鼠标指令和悬停共用 HUD、血条和本体命中；A 左键也可把战场装饰视为地面。
+func _pointer_hit(pos: Vector2, secondary: bool = false) -> Dictionary:
+	if _view == null or (_role_debug != null and _role_debug.covers_point(get_global_transform_with_canvas() * pos)):
+		return {"kind": "hud"}
+	# 隔离 View 可以带偏移，命中点单独转入 View 坐标。
+	var hit_pos := _view.to_local(to_global(pos)) if _skill_validation_view else pos
+	return _view.call("hit_test", hit_pos, secondary, not secondary and _aim_key == BASIC_AIM)
+
+
 ## 点击先交给界面；右键地面可穿过纯绘制的前景。
 func _on_click(pos: Vector2, secondary: bool) -> void:
-	if _skill_validation_mode and not _skill_validation_current():
+	if _view == null or (_skill_validation_mode and not _skill_validation_current()):
 		return
-	# 无 View 的隔离实例没有几何命中能力；验证直接调用同一分发函数，不伪装图形验收。
-	if _view == null:
-		return
-	# 战场点交控制器，View命中点单独转入其局部坐标；父子位移不能把面板点击漏给移动。
-	var hit_pos := _view.to_local(to_global(pos)) if _skill_validation_view else pos
-	var hit: Dictionary = _view.call("hit_test", hit_pos, secondary)
-	_dispatch_click(hit, pos, secondary)
+	_dispatch_click(_pointer_hit(pos, secondary), pos, secondary)
 
 
-## 将旧版和验证场的可见单位或地面命中交给对应的鼠标入口。
+## A 确认沿用目标或点地命令，附带自动普攻时机；装饰可选敌，空点落脚仍需在可走场内。
 func _dispatch_click(hit: Dictionary, pos: Vector2, secondary: bool) -> void:
 	if _leaving or sim == null or (_skill_validation_mode and not _skill_validation_current()):
 		return
+	var attack_aim := false
+	if _aim_key == BASIC_AIM:
+		if secondary:
+			_cancel_aim()
+		elif hit.is_empty() or hit.get("kind") == "world_target":
+			var visible_id := int(hit.get("id", -1))
+			var visible: BattleSim.Unit = sim.units.get(visible_id)
+			# 友方点击保持原选人或选目标入口；只有敌方和地面确认普攻。
+			if visible == null or visible.side == "enemy":
+				var enemy := sim.basic_attack_aim_target(controller.selected_unit(), pos, visible_id)
+				_cancel_aim()
+				if enemy == null and not sim.has_arena_point(pos):
+					return
+				hit = {"kind": "world_target", "id": enemy.id} if enemy != null else {}
+				attack_aim = true
+				secondary = true
 	if hit.get("kind") == "retreat":
 		# 撤退按钮只受理主键，沿用原来的失败结果和回酒馆流程。
 		if not secondary and not _skill_validation_mode:
 			sim.retreat()
 		return
 	if sim.player_controls:
-		_player_click(hit, pos, secondary)
+		_player_click(hit, pos, secondary, attack_aim)
 		return
 	if hit.is_empty() or hit.get("kind") == "world_target":
 		var previous_input := controller.last_input
 		var target_id := int(hit.get("id", -1))
 		if secondary:
-			controller.on_right_click(pos, target_id)
+			var basic_auto := BattleSim.BasicAuto.OFF
+			if not _skill_validation_mode:
+				basic_auto = BattleSim.BasicAuto.ENABLED if attack_aim else BattleSim.BasicAuto.AFTER_ARRIVAL
+			controller.on_right_click(pos, target_id, basic_auto)
 		else:
+			var previous_slot := controller.selected_slot
 			controller.on_left_click(pos, target_id)
+			if controller != null and controller.selected_slot != previous_slot:
+				_cancel_aim()
 		# 控制器每次入队尝试都会换结果字典；相同拒绝连续发生时仍要更新提示时间。
 		var latest_input := controller.last_input
 		if sim.formal_skill_sortie and not is_same(previous_input, latest_input) and not latest_input.get("queued", false):
@@ -529,8 +716,12 @@ func _dispatch_click(hit: Dictionary, pos: Vector2, secondary: bool) -> void:
 		return
 	match String(hit["kind"]):
 		"portrait":
+			var previous_slot := controller.selected_slot
 			controller.select_slot(int(hit["slot"]))
+			if controller != null and controller.selected_slot != previous_slot:
+				_cancel_aim()
 		"skill":
+			_cancel_aim()
 			_submit_skill(String(hit["key"]))
 
 
@@ -568,6 +759,8 @@ func _player_input(event: InputEvent) -> void:
 		for action: String in SKILL_ACTIONS:
 			var key := String(SKILL_ACTIONS[action])
 			if event.is_action_pressed(action):
+				if _aim_key == BASIC_AIM:
+					_cancel_aim()
 				if sim.paused or not controller.preferences["release_cast"]:
 					_player_cast(key)
 				elif _aim_key.is_empty():
@@ -580,10 +773,26 @@ func _player_input(event: InputEvent) -> void:
 
 ## 瞄准可落在场上单位脚下，调试工具、原 HUD 和留白截断落点。
 func _pointer_is_ground() -> bool:
-	if _role_debug != null and _role_debug.covers_point(get_global_transform_with_canvas() * _pointer):
-		return false
-	var hit: Dictionary = _view.call("hit_test", _pointer)
+	var hit := _pointer_hit(_pointer)
 	return hit.is_empty() or hit.get("kind") == "world_target"
+
+
+## 普攻进入独立瞄准，牧师给出普疗提示；确认前只显示射程与指针。
+func _toggle_basic_aim() -> void:
+	var was_aiming := _aim_key == BASIC_AIM
+	_cancel_aim()
+	if was_aiming or sim.paused or _settings_open or _view == null or _skill_validation_mode:
+		return
+	var actor := controller.selected_unit()
+	if actor == null or not actor.alive:
+		return
+	if actor.attack_kind != "damage":
+		_skill_result_notice = ""
+		_toast = "牧师普疗：右键点击友方"
+		_toast_until_ms = Time.get_ticks_msec() + 1500
+		return
+	_begin_aim(BASIC_AIM, false)
+	Input.set_default_cursor_shape(Input.CURSOR_CROSS)
 
 
 ## 进入待确认的技能瞄准时结束持续走位，并锁定当前角色。
@@ -599,14 +808,16 @@ func _begin_aim(key: String, from_button: bool) -> void:
 
 ## 取消后不再认领按键抬起，也不复用技能栏进入的等待落点。
 func _cancel_aim() -> void:
+	if _aim_key == BASIC_AIM:
+		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
 	_aim_key = ""
 	_aim_from_button = false
 	if sim != null:
 		sim.set_ally_aim_actor(-1)
 
 
-## 按命中处理选目标、走位和技能确认，设置模态打开时清除持续输入。
-func _player_click(hit: Dictionary, pos: Vector2, secondary: bool) -> void:
+## 按命中处理选择、技能及点地；两种点地指令共用显示脚点的第一步预览。
+func _player_click(hit: Dictionary, pos: Vector2, secondary: bool, attack_aim: bool = false) -> void:
 	_pointer = pos
 	var kind := String(hit.get("kind", ""))
 	if _settings_open:
@@ -640,7 +851,14 @@ func _player_click(hit: Dictionary, pos: Vector2, secondary: bool) -> void:
 	if secondary:
 		if kind in ["", "world_target"]:
 			var previous := controller.last_input
-			controller.player_right_click(pos, int(hit.get("id", -1)))
+			var actor := controller.selected_unit()
+			var goal := controller.player_right_click(pos, int(hit.get("id", -1)), attack_aim)
+			if goal.is_finite() and actor != null and not _remote_tracks.has(actor.id):
+				var track: MotionTrack = _local_tracks.get(actor.id)
+				if track != null:
+					var from := track.move_origin()
+					var to := sim.preview_move(actor, from, goal, _tick)
+					track.predict_move(from, to, goal, _tick, controller.last_player_move_seq)
 			if sim.formal_skill_sortie and not is_same(previous, controller.last_input) and not controller.last_input.get("queued", false):
 				_on_rejected(controller.selected_unit().id, kind, controller.last_input["reason"])
 			elif sim.formal_skill_sortie and not is_same(previous, controller.last_input):
@@ -650,6 +868,7 @@ func _player_click(hit: Dictionary, pos: Vector2, secondary: bool) -> void:
 		"world_target", "target":
 			controller.select_target(int(hit.get("id", -1)))
 		"skill":
+			_cancel_aim()
 			var key: String = hit["key"]
 			if not sim.paused and controller.aim_view(key, pos, false).get("ground", false):
 				_begin_aim(key, true)
@@ -701,6 +920,8 @@ func _notification(what: int) -> void:
 			controller.interrupt_direction()
 	elif what == NOTIFICATION_APPLICATION_FOCUS_IN:
 		_accept_direction = true
+	elif what == NOTIFICATION_EXIT_TREE:
+		_cancel_aim()
 	if _skill_validation_mode:
 		if what == NOTIFICATION_EXIT_TREE or what == NOTIFICATION_PREDELETE:
 			_close_skill_validation()
@@ -719,6 +940,12 @@ func _notification(what: int) -> void:
 			events.health_effect_applied.disconnect(_on_health_effect_applied)
 		if events.selection_changed.is_connected(_on_feedback_selection):
 			events.selection_changed.disconnect(_on_feedback_selection)
+		if events.damage_dealt.is_connected(_on_spine_damage):
+			events.damage_dealt.disconnect(_on_spine_damage)
+		if events.skill_cast.is_connected(_on_spine_cast):
+			events.skill_cast.disconnect(_on_spine_cast)
+		if events.unit_downed.is_connected(_on_spine_down):
+			events.unit_downed.disconnect(_on_spine_down)
 		if is_instance_valid(_view):
 			if events.basic_attack_started.is_connected(Callable(_view, "record_basic_attack")):
 				events.basic_attack_started.disconnect(Callable(_view, "record_basic_attack"))
@@ -854,10 +1081,15 @@ func _on_validation_cast(resolved: Dictionary) -> void:
 	_refresh_view()
 
 
-## 存下本场手动事务结果，仅显示当前角色的技能反馈。
+## 正式火焰以成功事务为施法通知。寒霜已在实际施放时通知，结果只更新原反馈。
 func _on_formal_cast(resolved: Dictionary) -> void:
 	if _leaving or resolved.get("battle_id") != sim.skill_battle_id:
 		return
+	# 正式寒霜已从施放事件接入，结算到达时不再次播放。
+	if resolved.get("accepted", false) and not String(resolved["skill_id"]).begins_with("mage.frost."):
+		var caster: BattleSim.Unit = sim.units.get(resolved["caster_id"])
+		if caster != null and caster.alive and caster.side == "ally":
+			_view.call("record_spine_reaction", caster.id, "cast")
 	if resolved.get("source") == "ai":
 		if sim.result == "error":
 			_view.call("set_notice", "战斗配置异常，本次未结算")

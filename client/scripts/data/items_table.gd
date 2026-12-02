@@ -3,7 +3,7 @@ extends RefCounted
 ## 这里不写任何物品 id 或数量，全部读表。
 
 const ITEMS_PATH := "res://data/balance/items.json"
-const CLASSES_PATH := "res://data/balance/classes.json"
+const ROLE_PATH := "res://data/balance/role.json"
 const MODIFIERS_PATH := "res://data/balance/modifiers.json"
 const BalanceLoader := preload("res://scripts/data/balance_loader.gd")
 
@@ -19,7 +19,7 @@ var _modifier_rows: Array = []
 ## 读失败返回 false，原因进 push_error。
 func load_tables(items_path: String = ITEMS_PATH) -> bool:
 	var item_doc := _read(items_path)
-	var class_doc := _read(CLASSES_PATH)
+	var class_doc := _read(ROLE_PATH)
 	var modifier_doc := _read(MODIFIERS_PATH)
 	if item_doc.is_empty() or class_doc.is_empty() or modifier_doc.is_empty():
 		return false
@@ -32,9 +32,13 @@ func load_tables(items_path: String = ITEMS_PATH) -> bool:
 	items.clear()
 	for row: Dictionary in item_doc.get("rows", []):
 		items[String(row["id"])] = row
+	# 只有友方可以招募、装备和选天赋；敌方行留在同一张表里但不进清单。
 	class_ids.clear()
 	for key in class_doc:
-		if not String(key).begins_with("_"):
+		if String(key).begins_with("_"):
+			continue
+		var row: Variant = class_doc[key]
+		if row is Dictionary and String((row as Dictionary).get("role_type", "ally")) == "ally":
 			class_ids.append(String(key))
 	_modifier_rows = modifier_doc.get("rows", [])
 	return not slots.is_empty() and not items.is_empty() and not class_ids.is_empty()

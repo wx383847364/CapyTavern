@@ -7,7 +7,8 @@ extends RefCounted
 
 const BALANCE_DIR := "res://data/balance/"
 const LAYOUT_PATH := "res://data/battle_layout.json"
-const TABLES: Array[String] = ["global", "classes", "skills", "enemies", "modifiers"]
+## 角色表只有一张 role.json，友方与敌方在 loader 里按 role_type 投影。
+const TABLES: Array[String] = ["global", "role", "skills", "modifiers"]
 const DEFAULT_TALENT := "t1"
 
 ## 修正行里 param 对应到技能的哪里。
@@ -15,9 +16,59 @@ const TOP_LEVEL_PARAMS: Array[String] = ["cost", "cooldown"]
 const EFFECT_PARAMS := {"damage": ["damage", "amount"], "heal": ["heal", "amount"]}
 
 
-## 读取角色行并跳过表头元数据；大厅和独立表现视图也使用同一份客户端副本。
+## 读取角色行并跳过表头元数据；只返回友方，大厅与招募只见可玩职业。
 static func load_classes() -> Dictionary:
-	return _strip_meta(_read_json(BALANCE_DIR.path_join("classes.json")))
+	return split_roles(_strip_meta(_read_json(BALANCE_DIR.path_join("role.json"))))["classes"]
+
+
+## 一张角色表拆成运行期两份配置：友方保留原 classes 结构，敌方投影回原 enemies 结构。
+## 下游战斗、波次和界面继续按 classes / enemies 取数，调用方不需要感知合并。
+static func split_roles(role_table: Dictionary) -> Dictionary:
+	var allies := {}
+	var enemies := {}
+	for key: Variant in role_table:
+		var role_id := String(key)
+		if role_id.begins_with("_") or not role_table[key] is Dictionary:
+			continue
+		var row: Dictionary = role_table[key]
+		if String(row.get("role_type", "")) == "enemy":
+			enemies[role_id] = _enemy_row(row)
+		elif String(row.get("role_type", "ally")) == "ally":
+			allies[role_id] = _ally_row(row)
+	return {"classes": allies, "enemies": enemies}
+
+
+## 友方行去掉合并表专用的 role_type 与敌方专用列，得到既有 classes 行的形状。
+static func _ally_row(row: Dictionary) -> Dictionary:
+	var out: Dictionary = row.duplicate(true)
+	out.erase("role_type")
+	out.erase("radius")
+	out.erase("spell")
+	var attack: Variant = out.get("attack")
+	if attack is Dictionary:
+		(attack as Dictionary).erase("school")
+	return out
+
+
+## 敌方行摊平成既有 enemies 行的形状：attack.{range,damage,interval,school} → 顶层字段。
+static func _enemy_row(row: Dictionary) -> Dictionary:
+	var attack: Dictionary = row.get("attack", {})
+	var out := {
+		"name": row.get("name", ""),
+		"color": row.get("color", ""),
+		"radius": row.get("radius", 0),
+		"max_hp": row.get("max_hp", 0),
+		"speed": row.get("speed", 0),
+		"attack_range": attack.get("range", 0),
+		"damage": attack.get("damage", 0),
+		"interval": attack.get("interval", 0),
+		"school": attack.get("school", "physical"),
+		"armor": row.get("armor", 0),
+		"magic_resist": row.get("magic_resist", 0),
+	}
+	if row.has("spell"):
+		out["spell"] = (row["spell"] as Dictionary).duplicate(true)
+	return out
 
 
 ## options：
@@ -46,8 +97,9 @@ static func load_balance(options: Dictionary = {}) -> Dictionary:
 	for key in ["unit_radius", "arena", "ally_spawn", "attack_school"]:
 		config[key] = layout[key]
 	config["unit_foot_radius"] = layout.get("unit_foot_radius", 8.0)
-	config["classes"] = _strip_meta(tables["classes"])
-	config["enemies"] = _strip_meta(tables["enemies"])
+	var roles := split_roles(_strip_meta(tables["role"]))
+	config["classes"] = roles["classes"]
+	config["enemies"] = roles["enemies"]
 	config["skills"] = (tables["skills"]["skills"] as Dictionary).duplicate(true)
 
 	# wave：敌人构成读数值表，站位读程序文件（沿用 P1）

@@ -1,0 +1,234 @@
+{
+  "_status": "正式 v0.1（2026-11-06，策划交付，待测试复核；计算口径见 README.md）",
+  "_table": "表1 角色（友方 4 行、敌方 3 行）",
+  "warrior": {
+    "role_type": "ally",
+    "name": "战士",
+    "color": "c8553d",
+    "tavern_speed": 220,
+    "speed": 190,
+    "max_hp": 750,
+    "armor": 60,
+    "magic_resist": 20,
+    "threat_coef": 3.0,
+    "spine": {
+      "asset_path": "res://assets/art/characters/warrior_sequence/warrior",
+      "skin": "warrior",
+      "attack_animation": "attack",
+      "run_speed": 1.00,
+      "scale": 3.7878787879
+    },
+    "attack": {
+      "kind": "damage",
+      "range": 54,
+      "damage": 25,
+      "interval": 1.2
+    },
+    "resource": {
+      "kind": "rage",
+      "max": 100,
+      "start": 40,
+      "regen": 0,
+      "on_attack": 8
+    },
+    "skills": {
+      "q": "slam",
+      "w": "defensive_taunt",
+      "e": "whirlwind",
+      "r": "bloodrage"
+    }
+  },
+  "rogue": {
+    "role_type": "ally",
+    "name": "盗贼",
+    "color": "e0b341",
+    "tavern_speed": 220,
+    "speed": 230,
+    "max_hp": 475,
+    "armor": 20,
+    "magic_resist": 20,
+    "threat_coef": 1.0,
+    "spine": {
+      "asset_path": "res://assets/art/characters/rogue_sequence/rogue",
+      "skin": "rogue",
+      "attack_animation": "attack",
+      "run_speed": 1.00,
+      "scale": 2.4350649351
+    },
+    "attack": {
+      "kind": "damage",
+      "range": 44,
+      "damage": 15,
+      "interval": 0.7
+    },
+    "resource": {
+      "kind": "energy",
+      "max": 100,
+      "start": 100,
+      "regen": 12,
+      "on_attack": 0
+    },
+    "skills": {
+      "q": "kick_stab",
+      "w": "lethal_strike",
+      "e": "feint",
+      "r": "adrenaline"
+    }
+  },
+  "mage": {
+    "role_type": "ally",
+    "name": "法师",
+    "color": "4f8fe0",
+    "tavern_speed": 220,
+    "speed": 180,
+    "max_hp": 375,
+    "armor": 5,
+    "magic_resist": 40,
+    "threat_coef": 1.0,
+    "spine": {
+      "asset_path": "res://assets/art/characters/mage_sequence/mage",
+      "skin": "mage",
+      "attack_animation": "attack",
+      "run_speed": 1.00,
+      "scale": 2.5568181818
+    },
+    "attack": {
+      "kind": "damage",
+      "range": 404,
+      "damage": 19,
+      "interval": 1.4
+    },
+    "resource": {
+      "kind": "mana",
+      "max": 100,
+      "start": 100,
+      "regen": 3,
+      "on_attack": 0
+    },
+    "skills": {
+      "q": "fire_burst",
+      "w": "arcane_bolt",
+      "e": "mana_armor",
+      "r": "evocation"
+    },
+    "frost": {
+      "attack_damage": 8,
+      "power": 74,
+      "skills": {
+        "q": "mage.frost.frostbolt",
+        "w": "mage.frost.frost_nova",
+        "e": "mage.frost.blink",
+        "r": "mage.frost.ice_block"
+      }
+    }
+  },
+  "priest": {
+    "role_type": "ally",
+    "name": "牧师",
+    "color": "e8e8e8",
+    "tavern_speed": 220,
+    "speed": 180,
+    "max_hp": 425,
+    "armor": 10,
+    "magic_resist": 40,
+    "threat_coef": 1.0,
+    "spine": {
+      "asset_path": "res://assets/art/characters/priest_sequence/priest",
+      "skin": "priest",
+      "attack_animation": "attack",
+      "run_speed": 1.00,
+      "scale": 2.7394480519
+    },
+    "attack": {
+      "kind": "heal",
+      "range": 400,
+      "damage": 20,
+      "interval": 1.6
+    },
+    "resource": {
+      "kind": "mana",
+      "max": 100,
+      "start": 100,
+      "regen": 3,
+      "on_attack": 0
+    },
+    "skills": {
+      "q": "greater_heal",
+      "w": "prayer",
+      "e": "ward",
+      "r": "meditate"
+    }
+  },
+  "melee": {
+    "role_type": "enemy",
+    "name": "近战小怪",
+    "color": "8a3b3b",
+    "speed": 110,
+    "max_hp": 880,
+    "armor": 20,
+    "magic_resist": 0,
+    "radius": 22,
+    "attack": {
+      "range": 56,
+      "damage": 23,
+      "interval": 1.5,
+      "school": "physical"
+    }
+  },
+  "caster": {
+    "role_type": "enemy",
+    "name": "施法小怪",
+    "color": "7a4a9a",
+    "speed": 90,
+    "max_hp": 550,
+    "armor": 0,
+    "magic_resist": 30,
+    "radius": 20,
+    "attack": {
+      "range": 0,
+      "damage": 0,
+      "interval": 1.0,
+      "school": "physical"
+    },
+    "spell": {
+      "id": "shadow_bolt",
+      "name": "暗影箭",
+      "cast_time": 2.0,
+      "cooldown": 3.0,
+      "first_at": 2.0,
+      "range": 380,
+      "damage": 95,
+      "radius": 0,
+      "school": "magic",
+      "interruptible": true
+    }
+  },
+  "elite": {
+    "role_type": "enemy",
+    "name": "精英",
+    "color": "5a2020",
+    "speed": 85,
+    "max_hp": 2300,
+    "armor": 40,
+    "magic_resist": 20,
+    "radius": 32,
+    "attack": {
+      "range": 70,
+      "damage": 44,
+      "interval": 2.0,
+      "school": "physical"
+    },
+    "spell": {
+      "id": "quake",
+      "name": "震地",
+      "cast_time": 2.0,
+      "cooldown": 10.0,
+      "first_at": 8.0,
+      "range": 600,
+      "damage": 100,
+      "radius": 150,
+      "school": "physical",
+      "interruptible": false
+    }
+  }
+}

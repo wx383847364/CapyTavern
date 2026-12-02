@@ -214,7 +214,13 @@
       "target": "enemy",
       "school": "magic",
       "off_gcd": true,
-      "effects": [{"kind": "damage", "amount": 20, "power_coeff": 0.55}]
+      "effects": [
+        {
+          "kind": "damage",
+          "amount": 20,
+          "power_coeff": 0.55
+        }
+      ]
     },
     "mage.frost.frost_nova": {
       "name": "冰霜新星",
@@ -223,7 +229,15 @@
       "range": 0,
       "target": "self",
       "school": "magic",
-      "effects": [{"kind": "freeze", "amount": 14, "power_coeff": 0.4, "radius": 300, "duration": 2.5}]
+      "effects": [
+        {
+          "kind": "freeze",
+          "amount": 14,
+          "power_coeff": 0.4,
+          "radius": 300,
+          "duration": 2.5
+        }
+      ]
     },
     "mage.frost.blink": {
       "name": "闪现",
@@ -232,7 +246,11 @@
       "range": 600,
       "target": "direction",
       "off_gcd": true,
-      "effects": [{"kind": "blink"}]
+      "effects": [
+        {
+          "kind": "blink"
+        }
+      ]
     },
     "mage.frost.ice_block": {
       "name": "冰箱",
@@ -241,7 +259,15 @@
       "range": 0,
       "target": "self",
       "off_gcd": true,
-      "effects": [{"kind": "ice_block", "duration": 6, "tick": 1, "mana_fraction": 1.0, "health_fraction": 0.5}]
+      "effects": [
+        {
+          "kind": "ice_block",
+          "duration": 6,
+          "tick": 1,
+          "mana_fraction": 1.0,
+          "health_fraction": 0.5
+        }
+      ]
     },
     "greater_heal": {
       "name": "强效治疗",

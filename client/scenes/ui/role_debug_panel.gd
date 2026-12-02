@@ -3,13 +3,14 @@ extends CanvasLayer
 
 signal value_changed(target_id: String, key: String, value: float)
 signal restore_requested(target_id: String)
+signal writeback_requested(target_id: String)
 signal input_boundary_changed
 
 const CjkFont := preload("res://scenes/ui/cjk_font.gd")
 const FIELDS := {
 	"speed": ["移速（单位/秒）", 10.0, 600.0, 1.0, "%.0f"],
-	"run_speed": ["移动动作倍率", 0.10, 3.00, 0.01, "%.2f"],
-	"scale": ["Spine 缩放倍率", 0.25, 3.00, 0.01, "%.2f"],
+	"run_speed": ["移动动作倍率", 0.10, 10.00, 0.01, "%.2f"],
+	"scale": ["Spine 缩放倍率", 0.25, 10.00, 0.01, "%.2f"],
 }
 
 var _target_id := ""
@@ -17,6 +18,8 @@ var _button: Button
 var _panel: PanelContainer
 var _target_label: Label
 var _restore: Button
+var _writeback: Button
+var _status: Label
 var _sliders: Dictionary[String, HSlider] = {}
 var _fields: Dictionary[String, LineEdit] = {}
 
@@ -89,11 +92,33 @@ func _ready() -> void:
 	_restore.size_flags_horizontal = Control.SIZE_SHRINK_END
 	_restore.custom_minimum_size = Vector2(116, 40)
 	_restore.pressed.connect(_request_restore)
-	column.add_child(_restore)
+	var actions := HBoxContainer.new()
+	actions.name = "Actions"
+	actions.add_theme_constant_override("separation", 10)
+	column.add_child(actions)
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	actions.add_child(spacer)
+	actions.add_child(_restore)
+	_writeback = Button.new()
+	_writeback.name = "Writeback"
+	_writeback.text = "回填到数据表"
+	_writeback.focus_mode = Control.FOCUS_NONE
+	_writeback.custom_minimum_size = Vector2(150, 40)
+	_writeback.pressed.connect(_request_writeback)
+	actions.add_child(_writeback)
+	# 结果行常驻，写入本机失败与回填失败都在这里如实显示。
+	_status = Label.new()
+	_status.name = "Status"
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status.custom_minimum_size.x = 452
+	_status.add_theme_font_size_override("font_size", 16)
+	column.add_child(_status)
 	show_target("", "", {}, true)
 
 
-## 数字输入和滑条以同一个范围为准；只有数字框获得键盘焦点。
+## 滑条按表内范围拖动；数字框可提交超出滑条范围的有限数值，只有数字框获得键盘焦点。
 func _add_row(column: VBoxContainer, key: String) -> void:
 	var spec: Array = FIELDS[key]
 	var row := HBoxContainer.new()
@@ -114,6 +139,8 @@ func _add_row(column: VBoxContainer, key: String) -> void:
 	slider.min_value = spec[1]
 	slider.max_value = spec[2]
 	slider.step = spec[3]
+	slider.allow_lesser = true
+	slider.allow_greater = true
 	_sliders[key] = slider
 	slider.value_changed.connect(_on_slider_changed.bind(key))
 	row.add_child(slider)
@@ -140,6 +167,8 @@ func show_target(target_id: String, caption: String, values: Dictionary, force: 
 	var available := not target_id.is_empty()
 	_target_label.text = caption if available else "当前无可调角色"
 	_restore.disabled = not available
+	_writeback.disabled = not available
+	show_status("改动会按职业保存在本机，点「回填到数据表」才写入表格" if available else "", "info")
 	for key: String in FIELDS:
 		var slider := _sliders[key]
 		slider.editable = available
@@ -193,6 +222,35 @@ func _request_restore() -> void:
 		restore_requested.emit(_target_id)
 
 
+## 回填前先提交仍在编辑的数字框：用户点一次就要按刚输入的值写表。
+func _request_writeback() -> void:
+	_flush_edit()
+	if not _target_id.is_empty():
+		writeback_requested.emit(_target_id)
+
+
+## 场景把本机保存或回填的结果交回面板，ok/error/info 只影响文字颜色。
+func show_status(text: String, tone: String = "info") -> void:
+	if _status == null:
+		return
+	_status.text = text
+	var color := Color("b9a795")
+	if tone == "ok":
+		color = Color("a7d18b")
+	elif tone == "error":
+		color = Color("e8a08a")
+	_status.add_theme_color_override("font_color", color)
+
+
+## 把焦点里的草稿按正常提交规则确认，非法输入回退到已应用值。
+func _flush_edit() -> void:
+	for key: String in _fields:
+		if _fields[key].has_focus():
+			_commit(key)
+			_fields[key].release_focus()
+			return
+
+
 ## 滑条拖动即时应用，显示以滑条规整后的值为准。
 func _on_slider_changed(value: float, key: String) -> void:
 	_render_value(key)
@@ -217,15 +275,14 @@ func _on_text_submitted(_text: String, key: String) -> void:
 	_fields[key].release_focus()
 
 
-## 有限数字才进入业务层，按滑条边界和步长规整再同步回显。
+## 有限数字才进入业务层，只按步长规整，不再按滑条边界截断。
 func _commit(key: String) -> void:
 	var text := _fields[key].text.strip_edges()
 	var slider := _sliders[key]
 	if not _target_id.is_empty() and text.is_valid_float():
 		var value := text.to_float()
 		if is_finite(value):
-			var bounded := clampf(value, slider.min_value, slider.max_value)
-			slider.value = snappedf(bounded, slider.step)
+			slider.value = snappedf(value, slider.step)
 	_render_value(key)
 
 

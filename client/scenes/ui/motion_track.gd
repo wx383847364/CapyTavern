@@ -10,6 +10,7 @@ var entity: int
 var samples: Array[Dictionary] = []
 var cursor := -INF
 var displayed := Vector2.ZERO
+var prediction: Dictionary = {}
 var _origin_source := 0.0
 var _origin_wall := 0.0
 var _last_arrival := -INF
@@ -41,6 +42,45 @@ func record(at: float, pos: Vector2, revision: int, corners := PackedVector2Arra
 ## 根据剩余模拟时间逐帧播放最近一段已知路程。
 func local_position(phase: float) -> Vector2:
 	return _sample(float(samples.front().at) + maxf(phase, 0.0))
+
+
+## 同一渲染帧多次改令都从该帧的原脚点起步，避免尚未提交的预测叠进下一次。
+func move_origin() -> Vector2:
+	if prediction.get("frame", -1) == Engine.get_frames_drawn():
+		return prediction.from
+	return displayed
+
+
+## 用已验证的首段给本地玩家一次视觉位移；连续点地替换整段。
+func predict_move(from: Vector2, to: Vector2, goal: Vector2, step: float, sequence: int = -1) -> void:
+	var latest: Dictionary = samples.back()
+	prediction = {"from": from, "to": to, "goal": goal, "step": step, "sequence": sequence,
+		"at": latest.at, "revision": latest.revision, "authority": latest.pos, "frame": Engine.get_frames_drawn()}
+
+
+## 预测最多保留到显示追上。拒绝、跳点或权威改变方向时立即回到最新已结算位置。
+func move_position(phase: float, active: bool) -> Vector2:
+	var local := local_position(phase)
+	if prediction.is_empty():
+		return local
+	var latest: Dictionary = samples.back()
+	var direction: Vector2 = prediction.to - prediction.from
+	var confirmed := float(latest.at) > float(prediction.at)
+	if active and latest.revision == prediction.revision:
+		if not confirmed:
+			return prediction.to
+		var advance: Vector2 = latest.pos - prediction.authority
+		var segment: Vector2 = latest.pos - samples.front().pos
+		# 转角或分离推挤后回到权威路径；无位移的贴墙点击也结束试走。
+		if not direction.is_zero_approx() and advance.dot(direction) > 0.0 and segment.dot(direction) > 0.0:
+			if (local - prediction.to).dot(direction) >= 0.0:
+				prediction.clear()
+				return local
+			if float(latest.at) - float(prediction.at) < 3.0 * float(prediction.step) and latest.corners.is_empty():
+				return prediction.to
+	prediction.clear()
+	samples.assign([latest])
+	return latest.pos
 
 
 ## 同代远端位置和转角路点均携带源时间；接收时钟只用于缓冲、追时和断流判断。

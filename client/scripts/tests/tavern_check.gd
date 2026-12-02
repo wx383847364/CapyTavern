@@ -9,7 +9,7 @@ const TavernLayout := preload("res://scripts/data/tavern_layout.gd")
 const TavernController := preload("res://scripts/input/tavern_controller.gd")
 
 const MotionTrack := preload("res://scenes/ui/motion_track.gd")
-const TICK := 0.05
+const TICK := 1.0 / 60.0
 
 var _failures: int = 0
 var _layout: Dictionary = {}
@@ -176,22 +176,21 @@ func _movement() -> void:
 		last = sim.captain_pos
 		guard += 1
 	_check("到达落点后停止，位置是精确终点", not sim.is_moving() and sim.captain_pos.distance_to(target) < 0.01, str(sim.captain_pos))
-	_check("每步移动不超过 速度×步长（220×0.05=11）", max_step <= 11.0 + 0.001, str(max_step))
+	_check("60 Hz 位移每步不超过速度×步长", max_step <= sim.captain_speed() * TICK + 0.001, str(max_step))
 	_check("沿途从不进入障碍（绕行）", _count(events, "command_rejected", {"reason": "path_invalid"}) == 0)
-	# 移动信号：每个步长最多一次，最后一次是精确终点
+	# 行进段沿用旧 50 毫秒节奏，最后一次为及时发出的精确终点。
 	var moves: Array = []
 	for line in events.lines:
 		var record: Dictionary = JSON.parse_string(line)
 		if record["e"] == "tavern_captain_moved":
 			moves.append(record)
-	var per_tick := {}
-	var once_per_tick := true
-	for record: Dictionary in moves:
-		var tick := int(round(float(record["t"]) / TICK))
-		once_per_tick = once_per_tick and not per_tick.has(tick)
-		per_tick[tick] = true
-	var final_pos: Array = moves[moves.size() - 1]["pos"]
-	_check("tavern_captain_moved 每个步长最多一次", once_per_tick and moves.size() > 5, str(moves.size()))
+	var cadence := moves.size() > 5
+	for i in range(1, moves.size() - 1):
+		cadence = cadence and absf(float(moves[i]["t"]) - float(moves[0]["t"]) - 0.05 * i) < 0.001
+	var last_event: Dictionary = moves.back()
+	var final_pos: Array = last_event["pos"]
+	_check("tavern_captain_moved 行进间隔 50 ms 且无累积偏差，终点同模拟步发出",
+		cadence and absf(float(last_event["t"]) - sim.time) < 0.001, str(moves.size()))
 	_check("最后一次 tavern_captain_moved 是精确终点", absf(float(final_pos[0]) - target.x) < 0.11 and absf(float(final_pos[1]) - target.y) < 0.11, str(final_pos))
 	var before := _count(events, "tavern_captain_moved")
 	_steps(sim, 20)
@@ -200,7 +199,13 @@ func _movement() -> void:
 	var second := Vector2(1400, 900)
 	controller.on_right_click(Vector2(480, 500))
 	_steps(sim, 5)
-	controller.on_right_click(second)
+	var start := sim.captain_pos
+	var accepted := controller.on_right_click(second)
+	var trial := sim.preview_ground_move(start, TICK)
+	_check("有效路线试走首段，可走且不修改权威坐标",
+		accepted["ok"] and sim.nav.segment_clear(start, trial) and trial != start and sim.captain_pos == start)
+	controller.on_right_click(Vector2(-1, -1))
+	_check("无效点地保留原路线和试走方向", sim.destination == second and sim.preview_ground_move(start, TICK) == trial)
 	_settle(sim)
 	_check("移动中点另一处：改走新路径，只去最新落点", sim.captain_pos.distance_to(second) < 0.01, str(sim.captain_pos))
 	# 点队长自己
@@ -315,7 +320,7 @@ func _direction_input() -> void:
 	controller.update_direction(true)
 	sim.step(TICK)
 	var diagonal := sim.captain_pos - origin
-	_check("方向键斜向以原速度走位", diagonal.x > 0.0 and diagonal.y < 0.0 and is_equal_approx(diagonal.length(), 11.0))
+	_check("方向键斜向以原速度走位", diagonal.x > 0.0 and diagonal.y < 0.0 and absf(diagonal.length() - sim.captain_speed() * TICK) < 0.001)
 	var landing := Vector2(1300, 700)
 	controller.on_right_click(landing)
 	controller.update_direction(true)
@@ -331,7 +336,7 @@ func _direction_input() -> void:
 	controller.update_direction(true)
 	sim.step(TICK)
 	_check("左摇杆越过死区后按幅度走位", sim.path.is_empty()
-		and absf(sim.captain_pos.y - before.y - 5.5) < 0.001 and sim.captain_pos.x == before.x)
+		and absf(sim.captain_pos.y - before.y - sim.captain_speed() * TICK * 0.5) < 0.001 and sim.captain_pos.x == before.x)
 	Input.action_release("move_stick_down")
 	controller.update_direction(true)
 	var stopped := sim.captain_pos
@@ -343,7 +348,7 @@ func _direction_input() -> void:
 	var foot := Vector2(1600, 560)
 	sim.spawn_captain("warrior", foot)
 	sim.set_move_direction(Vector2(1, 0.22))
-	for index in 6:
+	for index in roundi(0.3 / TICK):
 		sim.step(TICK)
 	_check("斜推告示牌边缘沿侧面滑动，脚点路径始终在外", sim.captain_pos.y > foot.y
 		and sim.captain_pos.x <= 1618.0 and sim.nav.walkable(sim.captain_pos))

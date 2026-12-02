@@ -1,7 +1,7 @@
 {
   "_status": "正式 v0.2（2026-11-06，P2a 实测后重调 party_scaling，待测试复核）",
   "_table": "表4 全局",
-  "tick": 0.05,
+  "tick": 0.016666666666666666,
   "time_limit": 120.0,
   "gcd": 1.0,
   "crit_chance": 0.1,

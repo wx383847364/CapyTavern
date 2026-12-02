@@ -28,7 +28,7 @@ static func choose_skill(sim: Variant, actor: Variant, target: Variant, allies: 
 		var receiver: Variant = actor if kind == "SELF" else target
 		if receiver == null or (kind == "ENEMY" and receiver.side != "enemy") or (kind == "ALLY" and receiver.side != "ally"):
 			continue
-		var priority := _skill_priority(actor, receiver, rule, skill, allies, enemies, scale)
+		var priority := _skill_priority(sim, actor, receiver, rule, skill, allies, enemies, scale)
 		if priority < 0:
 			continue
 		var reach: float = sim.ai_skill_range(skill)
@@ -42,7 +42,7 @@ static func choose_skill(sim: Variant, actor: Variant, target: Variant, allies: 
 
 
 ## 阈值与优先级来自技能配置，诸如回蓝条件可被其它技能复用。
-static func _skill_priority(actor: Variant, target: Variant, rule: Dictionary, skill: Dictionary, allies: Array, enemies: Array, scale: float) -> int:
+static func _skill_priority(sim: Variant, actor: Variant, target: Variant, rule: Dictionary, skill: Dictionary, allies: Array, enemies: Array, scale: float) -> int:
 	var priority := int(rule["priority"])
 	var threshold := float(rule.get("threshold", 0.0))
 	match String(rule["condition"]):
@@ -66,7 +66,7 @@ static func _skill_priority(actor: Variant, target: Variant, rule: Dictionary, s
 						return priority
 			return -1
 		"basic_range":
-			return priority if actor.pos.distance_to(target.pos) <= actor.attack_range and not _protected(actor, rule["status"]) else -1
+			return priority if sim.basic_attack_in_range(actor, target) and not _protected(actor, rule["status"]) else -1
 		"damage_area":
 			var radius := _area_radius(skill, "damage", scale)
 			var count := 0

@@ -18,6 +18,7 @@ var _skill_bound_id: String = ""
 var _skill_request_seq: int = 0
 ## 只记录接收诊断，执行结果由场景订阅 cast_resolved 单独保存。
 var last_input: Dictionary = {}
+var last_player_move_seq := -1
 const PREFS_PATH := "user://battle_preferences.cfg"
 const FPS_CHOICES := [0, 60, 120, 240, 480, 720, 1000]
 const RESOLUTION_CHOICES := [0, 720, 1080, 1440, 2160]
@@ -50,6 +51,7 @@ func setup(battle_sim: BattleSim, bus: BattleEvents, preferred_slot: int = -1, s
 	elif _skill_input_mode:
 		return false
 	movement.interrupt()
+	last_player_move_seq = -1
 	sim = battle_sim
 	events = bus
 	if use_queue:
@@ -95,6 +97,7 @@ func select_slot(slot_index: int) -> bool:
 	if slot_index != selected_slot:
 		interrupt_direction()
 		selected_slot = slot_index
+		last_player_move_seq = -1
 		_reset_tab()
 		if sim.controlled_actor_id >= 0:
 			sim.set_controlled_actor(selected_unit().id)
@@ -195,33 +198,48 @@ func cycle_target() -> void:
 		_tab_next = 1
 
 
-## 实战右键按可见命中分流，点合法单位下达普攻或普疗，点地面提交走位。
-func player_right_click(pos: Vector2, target_id: int = -1) -> void:
+## A 确认和右键共用实战指令。只返回已接受的移动落点，供场景预览第一步。
+func player_right_click(pos: Vector2, target_id: int = -1, attack_aim: bool = false) -> Vector2:
 	var actor := selected_unit()
 	if actor == null or not actor.alive or sim.finished or (_skill_input_mode and not _skill_binding_current()):
-		return
+		return Vector2.INF
 	var target: BattleSim.Unit = sim.units.get(target_id)
-	if target != null and target.side != ("ally" if actor.attack_kind == "heal" else "enemy"):
-		return
+	if target_id >= 0 and (target == null or not target.alive or not target.selectable):
+		return Vector2.INF
+	# 伤害职业右键点友方按世界坐标移动；牧师仍只锁友方普疗。
+	if target != null and actor.attack_kind == "damage" and target.side == "ally":
+		target = null
+	if target != null and actor.attack_kind == "heal" and target.side != "ally":
+		return Vector2.INF
+	var basic_auto := BattleSim.BasicAuto.OFF
+	if attack_aim:
+		basic_auto = BattleSim.BasicAuto.ENABLED
+	elif target == null and actor.attack_kind == "damage":
+		basic_auto = BattleSim.BasicAuto.AFTER_ARRIVAL
 	if _skill_input_mode:
-		var kind := "target" if target != null else "move"
 		var payload := {"battle_id": _skill_bound_id, "caster_id": actor.id}
 		if target != null:
 			payload["target_id"] = target.id
+			last_input = sim._enqueue_skill_command("target", payload, false, -1, basic_auto)
+			if last_input["queued"]:
+				# 保留已入队的方向与技能顺序，目标命令执行时接管原走位。
+				movement.interrupt()
+				select_target(target.id)
 		else:
 			payload["pos"] = pos
-		last_input = sim._enqueue_skill_command(kind, payload)
-		if last_input["queued"]:
-			interrupt_direction()
-			# 观察目标即时反馈，排队执行不覆盖较晚的左键选择。
-			if target != null:
-				select_target(target.id)
+			last_input = sim._enqueue_skill_command("move", payload, false, last_player_move_seq, basic_auto)
+			if last_input["queued"]:
+				movement.interrupt()
+				last_player_move_seq = last_input["receive_seq"]
+				return sim._clamp_feet(actor, pos)
 	elif target != null:
-		if sim.issue_player_target(actor, target):
+		if sim.issue_player_target(actor, target, basic_auto):
 			interrupt_direction()
 			select_target(target.id)
-	elif sim.order_move(actor.id, pos):
+	elif sim.order_move(actor.id, pos, basic_auto):
 		interrupt_direction()
+		return actor.order_pos
+	return Vector2.INF
 
 
 ## 每步只提交变化后的方向，正式场按与鼠标和技能相同的顺序执行。
@@ -302,6 +320,20 @@ func aim_view(key: String, pointer: Vector2, on_ground: bool) -> Dictionary:
 		"show": is_ground or matches or target_kind == "SELF", "target": -1 if is_ground or target_kind == "SELF" else target_id}
 
 
+## A 键普攻瞄准只读当前角色和悬停目标；射程圈半径与模拟的边缘判定完全一致。
+func basic_attack_view(hovered_id: int = -1) -> Dictionary:
+	var actor := selected_unit()
+	if actor == null or not actor.alive or actor.attack_kind != "damage":
+		return {}
+	var target: BattleSim.Unit = sim.units.get(hovered_id)
+	if target == null or not target.alive or not target.selectable or target.side != "enemy":
+		target = null
+	var in_range: bool = target != null and sim.basic_attack_in_range(actor, target)
+	return {"basic": true, "show": true, "origin": actor.pos, "target": target.id if target != null else -1,
+		"reach": sim.basic_attack_reach(actor, target), "target_foot_radius": target.foot_radius if target != null else 0.0,
+		"approach": target != null and not in_range}
+
+
 ## 真人入口先确认瞄准位置，再把身份和落点随请求传到统一技能入口。
 func submit_player_skill(key: String, pointer: Vector2, on_ground: bool) -> bool:
 	var actor := selected_unit()
@@ -323,8 +355,8 @@ func on_left_click(world_pos: Vector2, seen_target_id: Variant = null) -> void:
 		select_slot(ally.slot)
 
 
-## 兼容旧版和验证场的右键入口，保留各自的目标处理方式。
-func on_right_click(world_pos: Vector2, seen_target_id: Variant = null) -> void:
+## 旧版和验证场共用的点击入口；生产场随命令指定自动普攻时机，隔离夹具沿用原模式。
+func on_right_click(world_pos: Vector2, seen_target_id: Variant = null, basic_auto: BattleSim.BasicAuto = BattleSim.BasicAuto.OFF) -> void:
 	if (_skill_input_mode and not _skill_binding_current()) or sim.finished:
 		return
 	var actor := selected_unit()
@@ -333,21 +365,26 @@ func on_right_click(world_pos: Vector2, seen_target_id: Variant = null) -> void:
 	var target: BattleSim.Unit = sim.units.get(seen_target_id) if seen_target_id != null else sim.unit_at(world_pos, "enemy")
 	if target == null and seen_target_id == null and (not _skill_input_mode or actor.attack_kind == "heal"):
 		target = sim.unit_at(world_pos, "ally")
+	if basic_auto == BattleSim.BasicAuto.AFTER_ARRIVAL and target != null and target.side == "ally" and actor.attack_kind == "damage":
+		target = null
+	# 纯右键目标不附带点地开启时机。
+	if basic_auto == BattleSim.BasicAuto.AFTER_ARRIVAL and (target != null or actor.attack_kind != "damage"):
+		basic_auto = BattleSim.BasicAuto.OFF
 	if _skill_input_mode:
 		if target != null:
 			if sim.formal_skill_sortie and target.side != ("ally" if actor.attack_kind == "heal" else "enemy"):
 				return
-			last_input = sim._enqueue_skill_command("target", {"battle_id": _skill_bound_id, "caster_id": actor.id, "target_id": target.id}).duplicate(true)
+			last_input = sim._enqueue_skill_command("target", {"battle_id": _skill_bound_id, "caster_id": actor.id, "target_id": target.id}, false, -1, basic_auto).duplicate(true)
 		else:
-			last_input = sim._enqueue_skill_command("move", {"battle_id": _skill_bound_id, "caster_id": actor.id, "pos": world_pos}).duplicate(true)
+			last_input = sim._enqueue_skill_command("move", {"battle_id": _skill_bound_id, "caster_id": actor.id, "pos": world_pos}, false, -1, basic_auto).duplicate(true)
 		if last_input["queued"]:
 			interrupt_direction()
 		return
 	var accepted: bool
 	if target == null:
-		accepted = sim.order_move(actor.id, world_pos)
+		accepted = sim.order_move(actor.id, world_pos, basic_auto)
 	elif target.side == "enemy":
-		accepted = sim.order_attack(actor.id, target.id)
+		accepted = sim.order_attack(actor.id, target.id, basic_auto)
 	else:
 		accepted = sim.order_heal(actor.id, target.id)
 	if accepted:

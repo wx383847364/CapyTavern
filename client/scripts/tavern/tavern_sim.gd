@@ -11,6 +11,7 @@ extends RefCounted
 const TavernEvents := preload("res://scripts/tavern/tavern_events.gd")
 const TavernNav := preload("res://scripts/tavern/tavern_nav.gd")
 const TavernLayout := preload("res://scripts/data/tavern_layout.gd")
+const MOVE_EVENT_INTERVAL := 0.05
 
 var layout: Dictionary = {}
 var events: TavernEvents
@@ -28,6 +29,8 @@ var captain_facing: float = 0.0
 var move_direction := Vector2.ZERO
 var path: Array[Vector2] = []
 var path_index: int = 0
+var path_revision := 0
+var _move_event_due := INF
 var destination: Vector2 = Vector2.ZERO
 ## 待交互对象 id，空表示没有。
 var pending_object: String = ""
@@ -265,6 +268,31 @@ func captain_speed() -> float:
 	return debug_speeds.get(captain_class, default_speed(captain_class))
 
 
+## 从画面脚点试走已验路线的首段，靠近障碍时只让权威路线带过转角。
+func preview_ground_move(from: Vector2, step: float) -> Vector2:
+	if path_index >= path.size():
+		return from
+	var budget := captain_speed() * step
+	var first := path[path_index]
+	var to := from.move_toward(first, minf(budget * 0.5, captain_pos.distance_to(first)))
+	if to.distance_to(captain_pos) > budget * 1.5 + 0.001 or not nav.segment_clear(from, to):
+		return from
+	return to
+
+
+## 保持公共信号每 50 毫秒一次，终点立即发；用绝对截止时刻防止取整累积漂移。
+func _publish_move(dt: float, arrived: bool) -> void:
+	if _move_event_due == INF:
+		_move_event_due = time - dt + MOVE_EVENT_INTERVAL
+	if arrived:
+		_move_event_due = INF
+	elif time + 0.0000000001 < _move_event_due:
+		return
+	else:
+		_move_event_due += (floorf((time - _move_event_due + 0.0000000001) / MOVE_EVENT_INTERVAL) + 1.0) * MOVE_EVENT_INTERVAL
+	events.fire(&"tavern_captain_moved", [captain_pos])
+
+
 ## 推进权威移动，可将本步实际抵达的路点写入调用方的显示缓冲。
 func step(dt: float, corners := PackedVector2Array()) -> void:
 	time += dt
@@ -276,9 +304,12 @@ func step(dt: float, corners := PackedVector2Array()) -> void:
 		if not next.is_equal_approx(captain_pos):
 			captain_facing = (next - captain_pos).angle()
 			captain_pos = next
-			events.fire(&"tavern_captain_moved", [captain_pos])
+			_publish_move(dt, false)
+		else:
+			_move_event_due = INF
 		return
 	if path.is_empty():
+		_move_event_due = INF
 		return
 	var budget := captain_speed() * dt
 	var moved := false
@@ -286,6 +317,9 @@ func step(dt: float, corners := PackedVector2Array()) -> void:
 		var target := path[path_index]
 		var distance := captain_pos.distance_to(target)
 		if distance <= 0.0001:
+			# 抵达时精确落到目标，避免近点残差被报告成最终位置。
+			moved = moved or captain_pos != target
+			captain_pos = target
 			path_index += 1
 			continue
 		var next_pos := captain_pos
@@ -310,13 +344,16 @@ func step(dt: float, corners := PackedVector2Array()) -> void:
 			if path_index + 1 < path.size():
 				corners.append(next_pos)
 			path_index += 1
+	var arrived := path_index >= path.size()
 	if moved:
-		events.fire(&"tavern_captain_moved", [captain_pos])
-	if path_index >= path.size():
+		_publish_move(dt, arrived)
+	if arrived:
 		_arrive()
 
 
+## 终点事件已发布，随后结束路线或打开等待的交互面板。
 func _arrive() -> void:
+	_move_event_due = INF
 	path.clear()
 	path_index = 0
 	var object_id := pending_object
@@ -328,6 +365,7 @@ func _arrive() -> void:
 
 ## 有效鼠标路线接管持续输入，保留精确终点。
 func _begin_path(route: Array) -> void:
+	path_revision += 1
 	move_direction = Vector2.ZERO
 	path.clear()
 	for point: Vector2 in route:
@@ -338,6 +376,7 @@ func _begin_path(route: Array) -> void:
 
 ## 清空两种移动，并记录本次停步原因。
 func _stop(why: String) -> void:
+	_move_event_due = INF
 	move_direction = Vector2.ZERO
 	path.clear()
 	path_index = 0
@@ -352,6 +391,7 @@ func _cancel_pending(why: String) -> void:
 
 ## 生成或移除队长时清除角色的全部移动状态。
 func _clear_motion() -> void:
+	_move_event_due = INF
 	move_direction = Vector2.ZERO
 	path.clear()
 	path_index = 0

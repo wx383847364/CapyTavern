@@ -34,6 +34,8 @@ const TARGET_OF_TARGET_BAR := Rect2(1057, 11, 292, 82)
 # 顶边为常驻调试按钮留出空间，其余区域仍按原坐标命中。
 const OUTPUT_PANEL := Rect2(1375, 64, 253, 181)
 const THREAT_PANEL := Rect2(1633, 64, 262, 181)
+const TIMER_PANEL := Rect2(846, 104, 228, 45)
+const INPUT_GUIDE_PANEL := Rect2(519, 196, 827, 34)
 const SETTINGS_BUTTON := Rect2(535, 108, 92, 37)
 const RETREAT_BUTTON := Rect2(1784, 942, 110, 120)
 const SETTINGS_PANEL := Rect2(658, 262, 604, 602)
@@ -60,7 +62,7 @@ const REASON_TEXT := {
 	"DUPLICATE_REQUEST": "请求重复", "INVALID_REQUEST": "请求无效",
 	"CAST_IN_PROGRESS": "正在施法", "CAST_INTERRUPTED": "移动打断了施法", "PROJECTILE_MISSED": "飞弹落空",
 	"TRANSACTIONS_DISABLED": "技能输入未启用",
-	"ICE_BLOCKED": "冰箱期间无法行动", "NO_FREEZE_TARGET": "范围内没有可冻结的小怪",
+	"ICE_BLOCKED": "冰箱期间无法行动", "MOVE_FROZEN": "冻结期间无法移动", "NO_FREEZE_TARGET": "范围内没有可冻结的小怪",
 	"NO_BLINK_LANDING": "这个方向没有可用落点",
 	"APPROACH_CANCELLED": "已取消接近施法", "CANNOT_APPROACH": "无法接近目标",
 }
@@ -85,6 +87,7 @@ var _body_layers: Dictionary = {}
 # 空值记录本单位加载失败，避免后续帧重复创建。
 var _spine_actors: Dictionary = {}
 var _pending_attacks: Dictionary = {}
+var _pending_reactions: Dictionary[int, Dictionary] = {}
 # 正式场可直接传入本场角色表；独立显示同样有客户端副本作为默认。
 @onready var role_rows := BalanceLoader.load_classes()
 var debug_spines: Dictionary[int, Dictionary] = {}
@@ -134,7 +137,6 @@ func render(snapshot: Dictionary, selected_slot: int, toast: String, _log_path: 
 		var ay: float = a["pos"].y
 		var by: float = b["pos"].y
 		return ay < by if ay != by else int(a["id"]) < int(b["id"]))
-	_update_world_labels()
 	if _snap["paused"] or _snap["finished"]:
 		clear_enemy_hits(true)
 	else:
@@ -151,6 +153,7 @@ func render(snapshot: Dictionary, selected_slot: int, toast: String, _log_path: 
 	if _ground != null:
 		_update_bodies(animation_delta)
 		_ground.queue_redraw()
+	_update_world_labels()
 	queue_redraw()
 
 
@@ -222,8 +225,8 @@ static func skill_amount_text(amount: float, decimal: bool = false) -> String:
 	return "%.1f" % rounded
 
 
-## HUD 优先于战场；前景遮住本体，但右键仍可命中前景下的合法地面。
-func hit_test(pos: Vector2, movement: bool = false) -> Dictionary:
+## HUD 优先于战场；A 左键允许点场内装饰选敌，右键走位仍受原可走矩形约束。
+func hit_test(pos: Vector2, movement: bool = false, attack_aim: bool = false) -> Dictionary:
 	if _snap.is_empty():
 		return {}
 	if bool(_snap["finished"]):
@@ -269,29 +272,36 @@ func hit_test(pos: Vector2, movement: bool = false) -> Dictionary:
 		var other := _target_of(target)
 		if not other.is_empty() and TARGET_OF_TARGET_BAR.has_point(pos):
 			return {"kind": "target", "id": other["id"]}
+	# A 的搜索可从不可走的装饰发起，但世界贴图之外和顶部信息框没有战斗落点。
+	if attack_aim and (not Rect2(Vector2.ZERO, MINE_BACKDROP.get_size()).has_point(pos) or TIMER_PANEL.has_point(pos) or INPUT_GUIDE_PANEL.has_point(pos)):
+		return {"kind": "hud"}
 	var arena: Rect2 = _snap["arena"]
 	var front_point := pos - FOREGROUND_ORIGIN
 	if _foreground_mask != null and Rect2(Vector2.ZERO, MINE_FOREGROUND.get_size()).has_point(front_point):
 		if _foreground_mask.get_pixelv(Vector2i(front_point)).a >= 0.5:
-			return {} if movement and arena.has_point(pos) else {"kind": "hud"}
-	if not _hud.is_empty():
-		for unit in _world_labels:
-			var rect := _world_label_rect(unit)
-			if not _shows_world_health(unit):
-				# 隐藏的血条不接收点击，身份标识仍可用来选目标。
-				rect = _world_badge_rect(rect)
-			if rect.has_point(pos):
-				return {"kind": "world_target", "id": unit["id"]}
+			return {} if attack_aim or (movement and arena.has_point(pos)) else {"kind": "hud"}
+	for unit in _world_labels:
+		if attack_aim and unit["side"] == "enemy" and not unit.get("selectable", true):
+			continue
+		var on_health := _shows_world_health(unit) and _world_health_rect(unit).has_point(pos)
+		var on_identity := not _hud.is_empty() and _world_identity_rect(unit).has_point(pos)
+		if on_health or on_identity:
+			return {"kind": "world_target", "id": unit["id"]}
 	# 本体按绘制顺序反查；倒下的单位属于地面层，已排除。
 	for index in range(_live_units.size() - 1, -1, -1):
 		var unit := _live_units[index]
+		if attack_aim and unit["side"] == "enemy" and not unit.get("selectable", true):
+			continue
+		var actor: BattleSpineActor = _spine_actors.get(unit["id"])
+		if actor != null and actor.display_bounds(unit, _spine_row(unit)).has_point(pos):
+			return {"kind": "world_target", "id": unit["id"]}
 		var offset := pos - _body_center(unit)
 		var diamond: bool = unit["side"] == "enemy" and unit["kind"] == "caster"
 		var distance := absf(offset.x) + absf(offset.y) if diamond else offset.length()
 		if distance <= float(unit["radius"]):
 			return {"kind": "world_target", "id": unit["id"]}
-	# 岩壁、底部岩石外侧及其透明留白都在可走矩形之外。
-	return {} if arena.has_point(pos) else {"kind": "hud"}
+	# 装饰可作为 A 选敌的搜索起点，移动落脚仍由模拟校验场地。
+	return {} if attack_aim or arena.has_point(pos) else {"kind": "hud"}
 
 
 ## 按队伍槽位返回卡片矩形，绘制及命中共用同一位置。
@@ -316,7 +326,13 @@ func record_basic_attack(source_id: int, _target_id: int, kind: String, facing: 
 		_pending_attacks[source_id] = {"facing": facing, "seq": seq, "interval": interval}
 
 
-## 本体按同一组脚点排序。友方的临时 Spine 参数按单位 ID 取用。
+## 同帧各类通知各留一次，由角色轨道按动作可用性和优先级消费。
+func record_spine_reaction(unit_id: int, action: String) -> void:
+	var pending: Dictionary = _pending_reactions.get_or_add(unit_id, {})
+	pending[action] = true
+
+
+## 本体按同一组脚点排序。播放倒地的角色留在原地面层，结果页照常出现。
 func _update_bodies(delta: float) -> void:
 	for id: int in _body_layers.keys():
 		if not _by_id.has(id):
@@ -344,30 +360,43 @@ func _update_bodies(delta: float) -> void:
 			_body_layers[id] = body
 		if body.get_index() != index + 1:
 			move_child(body, index + 1)
-		# 存活友方按职业加载。目标倒地不接触攻击者的轨道。
-		if finished or not unit["alive"]:
-			_drop_spine(id)
-		elif unit["side"] == "ally":
-			var spine: Dictionary = debug_spines.get(id, role_rows.get(unit["kind"], {}).get("spine", {}))
-			if not _spine_actors.has(id):
+		if unit["side"] == "ally":
+			var reactions: Dictionary = _pending_reactions.get(id, {})
+			var spine := _spine_row(unit)
+			# 同一模拟步可能直接倒地或结算，仍给真实倒地一次创建与播放机会。
+			if not _spine_actors.has(id) and ((unit["alive"] and not finished) or reactions.has("death")):
 				var candidate := BattleSpineActor.new()
-				_spine_actors[id] = candidate if candidate.attach(body, spine) else null
-			var actor: BattleSpineActor = _spine_actors[id]
-			if actor != null:
-				actor.advance(unit, _pending_attacks.get(id, {}), delta, paused, spine)
+				_spine_actors[id] = candidate if candidate.attach(body, String(unit["kind"]), spine) else null
+			var actor: BattleSpineActor = _spine_actors.get(id)
+			if not unit["alive"] and actor != null:
+				# 结算页可以显示倒地收势和末帧；暂停保留尚未消费的通知。
+				actor.advance(unit, {}, reactions, delta, paused and not finished, spine)
+				if not actor.shows_death() and not (paused and not finished and reactions.has("death")):
+					_drop_spine(id)
+			elif finished or not unit["alive"]:
+				_drop_spine(id)
+			elif actor != null:
+				actor.advance(unit, _pending_attacks.get(id, {}), reactions, delta, paused, spine)
 		body.queue_redraw()
-	# 暂停帧可保留最后一次未消费的起手，继续时再检查单位是否仍在场。
+	# 暂停保留尚未播放的反馈，继续时仍以最新单位状态为准。
 	if not paused or finished:
 		_pending_attacks.clear()
+		_pending_reactions.clear()
 
 
-## 同帧把本体交还给原占位，底层骨架纹理仍由公共模块持有。
+## 显示、头顶定位和点选都取本单位实际使用的角色比例，包括调参覆盖。
+func _spine_row(unit: Dictionary) -> Dictionary:
+	return debug_spines.get(unit["id"], role_rows.get(unit["kind"], {}).get("spine", {}))
+
+
+## 同帧把本体交还给原占位，待播放的旧事件也随实例释放。
 func _drop_spine(id: int) -> void:
 	var actor: BattleSpineActor = _spine_actors.get(id)
 	if actor != null:
 		actor.detach()
 	_spine_actors.erase(id)
 	_pending_attacks.erase(id)
+	_pending_reactions.erase(id)
 
 
 ## 下层只画地图、地面预警、瞄准和命令线，确保所有角色在上面。
@@ -378,15 +407,29 @@ func _draw_ground() -> void:
 	_ground.draw_texture(MINE_BACKDROP, Vector2.ZERO)
 	_draw_telegraphs(_ground, _snap["units"], false)
 	_draw_aim()
-	if not _controlled.is_empty() and bool(_controlled["alive"]):
+	if not _controlled.is_empty() and _controlled["alive"]:
 		_draw_orders(_controlled, _by_id)
+		if not _snap["finished"]:
+			_draw_selection_ring(_controlled)
+
+
+## 在本体下层用显示脚点绘制透视椭圆。暗边和青绿线让标记在明暗地面上都可见。
+func _draw_selection_ring(unit: Dictionary) -> void:
+	var feet: Vector2 = unit["pos"]
+	var radius := float(unit["radius"]) + 12.0
+	var ellipse := PackedVector2Array()
+	for step in range(49):
+		var angle := TAU * float(step) / 48.0
+		ellipse.append(feet + Vector2(cos(angle), sin(angle) * 0.38) * radius)
+	_ground.draw_polyline(ellipse, Color(0.04, 0.19, 0.13, 0.75), 5.0, true)
+	_ground.draw_polyline(ellipse, Color("83ffd0"), 2.5, true)
 
 
 ## 单位自己的画布负责原本体和原单位反馈，槽位和命中数据仍取同一快照。
 func _draw_body(body: Node2D, id: int) -> void:
 	var unit: Dictionary = _by_id.get(id, {})
 	if not unit.is_empty():
-		_draw_unit(body, unit, id == _controlled.get("id", -1), Time.get_ticks_msec())
+		_draw_unit(body, unit, Time.get_ticks_msec())
 
 
 ## 世界反馈、标签、前景和界面画在按脚点排序的本体上方。
@@ -523,8 +566,8 @@ func _body_center(unit: Dictionary) -> Vector2:
 	return (unit["pos"] as Vector2) - Vector2(0, float(unit["radius"]))
 
 
-## 从脚点绘制占位和单位反馈。原生战士使用同一层的子节点绘制身体。
-func _draw_unit(canvas: Node2D, unit: Dictionary, is_selected: bool, now: int) -> void:
+## 从脚点绘制占位和单位反馈。有倒地骨架时由同层子节点提供倒地画面。
+func _draw_unit(canvas: Node2D, unit: Dictionary, now: int) -> void:
 	var pos := _body_center(unit)
 	var radius: float = unit["radius"]
 	var alive: bool = unit["alive"]
@@ -550,6 +593,8 @@ func _draw_unit(canvas: Node2D, unit: Dictionary, is_selected: bool, now: int) -
 		canvas.draw_circle(pos, radius, color)
 		if enemy and unit["kind"] == "elite":
 			canvas.draw_arc(pos, radius + 3.0, 0.0, TAU, 40, Color("ffb347"), 4.0)
+	if not alive and uses_spine:
+		return
 	if not alive:
 		canvas.draw_line(pos + Vector2(-radius, -radius) * 0.6, pos + Vector2(radius, radius) * 0.6, Color(0.1, 0.1, 0.1), 4.0)
 		canvas.draw_line(pos + Vector2(radius, -radius) * 0.6, pos + Vector2(-radius, radius) * 0.6, Color(0.1, 0.1, 0.1), 4.0)
@@ -558,8 +603,6 @@ func _draw_unit(canvas: Node2D, unit: Dictionary, is_selected: bool, now: int) -
 		var ice := Color("b2e9ff") if "ice_block" in unit["statuses"] else Color("76c8ff")
 		canvas.draw_circle(pos, radius + 3.0, Color(ice, 0.25))
 		canvas.draw_arc(pos, radius + 5.0, 0.0, TAU, 40, ice, 2.5, true)
-	if is_selected and _hud.is_empty():
-		canvas.draw_arc(pos, radius + 6.0, 0.0, TAU, 40, Color.WHITE, 3.0)
 	if not enemy and not uses_spine:
 		canvas.draw_string(_font, pos + Vector2(-8, 8), str(int(unit["slot"]) + 1), HORIZONTAL_ALIGNMENT_CENTER, 16.0, 24, Color(0.05, 0.05, 0.08))
 	if not _hud.is_empty():
@@ -573,25 +616,20 @@ func _draw_unit(canvas: Node2D, unit: Dictionary, is_selected: bool, now: int) -
 		status_x += 14.0
 
 
-## 旧版标签从本体中心定位血条、读条和名称。
+## 普通战斗也共用稳定头顶血条；读条和脚下名字保持正向并独立避让。
 func _draw_legacy_world_label(unit: Dictionary) -> void:
-	var pos := _body_center(unit)
-	var radius: float = unit["radius"]
-	var enemy: bool = unit["side"] == "enemy"
-	var bar_w := maxf(54.0, radius * 2.4)
-	var bar_pos := pos + Vector2(-bar_w * 0.5, -radius - 16.0)
-	var ratio := float(unit["hp"]) / float(unit["max_hp"])
-	draw_rect(Rect2(bar_pos, Vector2(bar_w, 7)), Color(0, 0, 0, 0.7))
-	draw_rect(Rect2(bar_pos, Vector2(bar_w * ratio, 7)), Color("6fe08a") if not enemy else Color("e86a6a"))
-	_draw_world_mana(unit, bar_pos + Vector2(0, 9), bar_w)
+	var health := _world_health_rect(unit)
+	_draw_health(health, unit)
+	_draw_world_mana(unit, Vector2(health.position.x, health.end.y + 2.0), health.size.x)
 	var cast: Dictionary = unit["cast"]
 	if not cast.is_empty():
-		var cast_pos := bar_pos + Vector2(0, -12)
-		draw_rect(Rect2(cast_pos, Vector2(bar_w, 7)), Color(0, 0, 0, 0.7))
+		var cast_pos := health.position + Vector2(0, -12)
+		draw_rect(Rect2(cast_pos, Vector2(health.size.x, 7)), Color(0, 0, 0, 0.7))
 		var cast_color := Color("ffcf5a") if cast["interruptible"] else Color("ff6b6b")
-		draw_rect(Rect2(cast_pos, Vector2(bar_w * float(cast["progress"]), 7)), cast_color)
-		_text(cast_pos + Vector2(0, -4), String(cast["name"]), 15, cast_color, bar_w, HORIZONTAL_ALIGNMENT_CENTER)
-	_text(pos + Vector2(-50, radius + 34.0), String(unit["name"]), 16, Color(1, 1, 1, 0.8), 100.0, HORIZONTAL_ALIGNMENT_CENTER)
+		draw_rect(Rect2(cast_pos, Vector2(health.size.x * float(cast["progress"]), 7)), cast_color)
+		_text(cast_pos + Vector2(0, -4), String(cast["name"]), 15, cast_color, health.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+	var identity := _world_identity_rect(unit)
+	_text(identity.position + Vector2(0, 16), String(unit["name"]), 16, Color(1, 1, 1, 0.8), identity.size.x, HORIZONTAL_ALIGNMENT_CENTER)
 
 
 ## 队伍槽位使用原素材布局；生命值、资源以及小技能的冷却由当前快照绘制。
@@ -701,17 +739,15 @@ func _draw_top() -> void:
 	var left := maxf(0.0, float(_snap["limit"]) - float(_snap["time"]))
 	var minutes := int(left) / 60
 	var seconds := int(left) % 60
-	var timer := Rect2(846, 104, 228, 45)
-	_draw_panel(timer)
-	_text(timer.position + Vector2(0, 32), "剩余 %d:%02d" % [minutes, seconds], 29, Color("ffe9bd"), timer.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+	_draw_panel(TIMER_PANEL)
+	_text(TIMER_PANEL.position + Vector2(0, 32), "剩余 %d:%02d" % [minutes, seconds], 29, Color("ffe9bd"), TIMER_PANEL.size.x, HORIZONTAL_ALIGNMENT_CENTER)
 	var guide := "1–4 换人　左键选人　右键走位／攻击／普疗　方向键／左摇杆　QWER 技能　P 暂停"
 	if not _hud.is_empty():
 		guide = "1–4 换人　左键选目标　右键走位／攻击／普疗　方向键／左摇杆　Tab 切敌　QWER 技能　P 暂停"
 	elif _snap.get("skill_validation", false):
 		guide = "技能验证 · 右键走位／设目标　方向键／左摇杆移动　Q/W/E/R 选技能"
-	var guide_rect := Rect2(519, 196, 827, 34)
-	_draw_panel(guide_rect)
-	_text(guide_rect.position + Vector2(12, 23), guide, 16, Color("ffecda"), guide_rect.size.x - 24, HORIZONTAL_ALIGNMENT_CENTER)
+	_draw_panel(INPUT_GUIDE_PANEL)
+	_text(INPUT_GUIDE_PANEL.position + Vector2(12, 23), guide, 16, Color("ffecda"), INPUT_GUIDE_PANEL.size.x - 24, HORIZONTAL_ALIGNMENT_CENTER)
 	if _snap.get("skill_validation", false):
 		_text(Vector2(532, 250), _skill_configuration_text(), 14, Color("ffecda"), 810.0)
 	elif _snap.get("skill_formal", false) and _hud.is_empty():
@@ -735,7 +771,7 @@ func _draw_health(rect: Rect2, unit: Dictionary) -> void:
 			draw_rect(Rect2(rect.position + Vector2(filled, 0), Vector2(rect.size.x * preview / maximum, rect.size.y)), Color(0.55, 1.0, 0.64, 0.46))
 
 
-## 按目标、受控角色、读条者和前排单位安排标签；正式界面的友方标签遇到重叠时错位保留。
+## 锁定目标、操控角色、读条者依次占上层；只给名字与身份留出独立避让位置。
 func _update_world_labels() -> void:
 	_world_labels.clear()
 	_world_label_offsets.clear()
@@ -754,35 +790,21 @@ func _update_world_labels() -> void:
 		priority_groups[priority].append(unit)
 
 	var occupied: Array[Rect2] = []
+	for unit in _live_units:
+		if _shows_world_health(unit):
+			occupied.append(_world_health_rect(unit))
 	for group: Array in priority_groups:
 		for unit: Dictionary in group:
-			var bounds := _world_label_bounds(unit, controlled_id, target_id)
-			# 旧版与敌方仍沿用标签避让规则，只有正式界面的友方不会因重叠消失。
-			if not _hud.is_empty() and unit["side"] == "ally":
-				var bounds_rect := bounds[0]
-				var placed := _avoid_world_labels(bounds_rect, occupied, Vector2.UP)
-				if placed.position.y < 200.0 and placed.position != bounds_rect.position:
-					# 靠近顶部 HUD 时改向战场中央横移。
-					var inward := Vector2.RIGHT if unit["pos"].x < 960.0 else Vector2.LEFT
-					placed = _avoid_world_labels(bounds_rect, occupied, inward)
-				_world_label_offsets[unit["id"]] = placed.position - bounds_rect.position
-				occupied.append(placed)
-				_world_labels.append(unit)
-				continue
-			var overlaps := false
-			for rect in bounds:
-				for other in occupied:
-					if rect.intersects(other):
-						overlaps = true
-						break
-				if overlaps:
-					break
-			if not overlaps:
-				occupied.append_array(bounds)
-				_world_labels.append(unit)
+			var rect := _world_identity_rect(unit)
+			# 优先沿标签原有方向移动，头顶血条不参与挪位。
+			var direction := Vector2.DOWN if _hud.is_empty() else (Vector2.RIGHT if unit["pos"].x < 960.0 else Vector2.LEFT)
+			var placed := _avoid_world_labels(rect, occupied, direction)
+			_world_label_offsets[unit["id"]] = placed.position - rect.position
+			occupied.append(placed)
+			_world_labels.append(unit)
 
 
-## 沿固定方向越过碰到的标签，直到整个区域可绘制并可点击。
+## 沿固定方向越过相交标签，身份和名称的绘制与命中共用避让结果。
 func _avoid_world_labels(rect: Rect2, occupied: Array[Rect2], direction: Vector2) -> Rect2:
 	var moved := true
 	while moved:
@@ -790,8 +812,8 @@ func _avoid_world_labels(rect: Rect2, occupied: Array[Rect2], direction: Vector2
 		for other in occupied:
 			if not rect.intersects(other):
 				continue
-			if direction == Vector2.UP:
-				rect.position.y = other.position.y - rect.size.y - 4.0
+			if direction == Vector2.DOWN:
+				rect.position.y = other.end.y + 4.0
 			elif direction == Vector2.RIGHT:
 				rect.position.x = other.end.x + 4.0
 			else:
@@ -800,47 +822,34 @@ func _avoid_world_labels(rect: Rect2, occupied: Array[Rect2], direction: Vector2
 	return rect
 
 
-## 标签按本体中心定位，避让区域同时包含读条、目标箭头和细蓝条。
-func _world_label_bounds(unit: Dictionary, controlled_id: int, target_id: int) -> Array[Rect2]:
-	var casting := not (unit["cast"] as Dictionary).is_empty()
-	if _hud.is_empty():
-		var pos := _body_center(unit)
-		var radius: float = unit["radius"]
-		var width := maxf(54.0, radius * 2.4)
-		var top := pos.y - radius - (47.0 if casting else 16.0)
-		# 旧版名称位于脚下，蓝条则随头顶血条一起参与避让。
-		var bar_bottom := pos.y - radius - (3.0 if unit["res_kind"] == "mana" else 9.0)
-		return [
-			Rect2(pos.x - width * 0.5, top, width, bar_bottom - top),
-			Rect2(pos.x - 50.0, pos.y + radius + 18.0, 100.0, 21.0),
-		]
-	var top_margin := 0.0
-	if unit["id"] == target_id or unit["id"] == controlled_id:
-		top_margin = 27.0
-	elif casting:
-		top_margin = 9.0
-	return [_world_label_rect(unit).grow_side(SIDE_TOP, top_margin)]
-
-
-## 血条和右端身份标识共用避让后的绘制与命中位置。
-func _world_label_rect(unit: Dictionary) -> Rect2:
+## 血条基于画面脚点和稳定头顶；同一单位的宽、高与间距按实际显示比例变化。
+func _world_health_rect(unit: Dictionary) -> Rect2:
 	var radius: float = unit["radius"]
-	var bar_width := maxf(64.0, radius * 2.4)
-	var badge := 78.0 if _hud.get("prefs", {}).get("names", false) else 26.0
-	var pos := _body_center(unit)
-	pos += _world_label_offsets.get(unit["id"], Vector2.ZERO)
-	return Rect2(pos + Vector2(-bar_width * 0.5, -radius - 36.0), Vector2(bar_width + badge, 24.0))
+	var head_top := _body_center(unit) - Vector2(0.0, radius)
+	var scale_factor := radius / 22.0
+	var actor: BattleSpineActor = _spine_actors.get(unit["id"])
+	if actor != null:
+		var spine := _spine_row(unit)
+		head_top = actor.head_top(unit, spine)
+		scale_factor *= float(spine.get("scale", 1.0))
+	var size := Vector2(64.0, 8.0) * scale_factor
+	return Rect2(head_top - Vector2(size.x * 0.5, size.y + 8.0 * scale_factor), size)
+
+
+## 名字和身份标识独立使用屏幕坐标，因此角色朝向和缩放不会翻转文字。
+func _world_identity_rect(unit: Dictionary) -> Rect2:
+	var offset: Vector2 = _world_label_offsets.get(unit["id"], Vector2.ZERO)
+	if _hud.is_empty():
+		var foot: Vector2 = unit["pos"]
+		return Rect2(foot + offset + Vector2(-50.0, 18.0), Vector2(100.0, 21.0))
+	var health := _world_health_rect(unit)
+	var width := 78.0 if _hud.get("prefs", {}).get("names", false) else 26.0
+	return Rect2(Vector2(health.end.x + 4.0, health.get_center().y - 12.0) + offset, Vector2(width, 24.0))
 
 
 ## 战场开关只控制其他存活队员的头顶血量，切换操控角色后按当前槽位判断。
 func _shows_world_health(unit: Dictionary) -> bool:
 	return unit["side"] != "ally" or unit["id"] == _controlled.get("id", -1) or _hud.get("prefs", {}).get("teammate_health", true)
-
-
-## 身份标识独立绘制并保留命中，宽度按头像或名称偏好取值。
-func _world_badge_rect(rect: Rect2) -> Rect2:
-	var width := 78.0 if _hud.get("prefs", {}).get("names", false) else 26.0
-	return Rect2(rect.end.x - width, rect.position.y, width, rect.size.y)
 
 
 ## 使用灰盒自绘职业与怪物图标；名称偏好和未知类型都显示可读文字。
@@ -880,22 +889,20 @@ func _draw_identity(rect: Rect2, unit: Dictionary) -> void:
 		draw_colored_polygon(path, ink)
 
 
-## 血量按队友偏好绘制，读条、身份、法力和目标标记随避让位置一起移动。
+## 血量按队友偏好绘制，目标标记沿固定锚点显示，身份可以独立避让。
 func _draw_world_label(unit: Dictionary, controlled: bool) -> void:
-	var rect := _world_label_rect(unit)
-	var badge := _world_badge_rect(rect)
-	var bar_width := rect.size.x - badge.size.x
+	var health := _world_health_rect(unit)
 	if _shows_world_health(unit):
-		_draw_health(Rect2(rect.position + Vector2(0, 8), Vector2(bar_width, 8)), unit)
-	_draw_world_mana(unit, rect.position + Vector2(0, 18), bar_width)
-	_draw_identity(badge, unit)
+		_draw_health(health, unit)
+	_draw_world_mana(unit, Vector2(health.position.x, health.end.y + 2.0), health.size.x)
+	_draw_identity(_world_identity_rect(unit), unit)
 	var cast: Dictionary = unit["cast"]
 	if not cast.is_empty():
-		var cast_pos := rect.position + Vector2(0, -9)
-		draw_rect(Rect2(cast_pos, Vector2(bar_width, 4)), Color("26303c"))
-		draw_rect(Rect2(cast_pos, Vector2(bar_width * float(cast["progress"]), 4)), Color("ffcf5a"))
+		var cast_pos := health.position + Vector2(0, -9)
+		draw_rect(Rect2(cast_pos, Vector2(health.size.x, 4)), Color("26303c"))
+		draw_rect(Rect2(cast_pos, Vector2(health.size.x * float(cast["progress"]), 4)), Color("ffcf5a"))
 	var targeted: bool = unit["id"] == _hud["target"]
-	var center := rect.position + Vector2(bar_width * 0.5, -13)
+	var center := Vector2(health.get_center().x, health.position.y - 13.0)
 	if controlled:
 		var base := center + Vector2(-10 if targeted else 0, 0)
 		draw_colored_polygon(PackedVector2Array([base + Vector2(-8, -12), base + Vector2(8, -12), base + Vector2(0, 0)]), Color("73f6ac"))
@@ -962,14 +969,29 @@ func _draw_hud_health(rect: Rect2, unit: Dictionary) -> void:
 		16, Color.WHITE, rect.size.x, HORIZONTAL_ALIGNMENT_CENTER)
 
 
-## 瞄准层展示实际落点、闪现方向与超距单位的接近提示。
+## 以角色本体为中心绘制普攻提示，并保留技能的实际落点、方向和接近提示。
 func _draw_aim() -> void:
-	var aim: Dictionary = _hud.get("aim", {})
+	var aim: Dictionary = _snap.get("basic_attack_aim", _hud.get("aim", {}))
 	if not aim.get("show", false):
+		return
+	var reach: float = aim["reach"]
+	if aim.get("basic", false):
+		var attack_color := Color("ffb978") if aim["approach"] else Color("ffe4a1")
+		var circle_center: Vector2 = aim["origin"]
+		if not _controlled.is_empty():
+			circle_center = _body_center(_controlled)
+			var actor: BattleSpineActor = _spine_actors.get(_controlled["id"])
+			if actor != null:
+				# 取显示脚点与稳定头顶的中点。动作切换时圆心不跳动，射程仍取战斗规则。
+				var feet: Vector2 = _controlled["pos"]
+				circle_center = feet.lerp(actor.head_top(_controlled, _spine_row(_controlled)), 0.5)
+		_ground.draw_arc(circle_center, reach, 0, TAU, 96, Color(attack_color, 0.85), 2.0, true)
+		var enemy: Dictionary = _by_id.get(aim["target"], {})
+		if not enemy.is_empty():
+			_ground.draw_arc(enemy["pos"], aim["target_foot_radius"] + 4.0, 0, TAU, 40, attack_color, 2.0, true)
 		return
 	var center: Vector2 = aim["center"]
 	var color := Color("78c8ff") if aim["valid"] else Color("ff7278")
-	var reach: float = aim["reach"]
 	if reach > 0.0:
 		_ground.draw_arc(aim["origin"], reach, 0, TAU, 64, Color(color, 0.32), 1.5, true)
 	if aim.get("direction", false):

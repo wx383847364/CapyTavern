@@ -3,7 +3,7 @@ extends RefCounted
 ## 改名或改参数先报制作人；日志专用事件不是信号，只写日志，不进契约。
 ## 坐标是 1920×1080 场景坐标；日志里 Vector2 写成 [x, y]。
 
-## 队长位置变化：移动中每个固定步长（0.05 秒）最多一次，到达时的那一次就是精确终点。换队长不发。
+## 队长位置变化：持续行进每 0.05 秒发布一次，抵达时立即发布精确终点。换队长不发。
 signal tavern_captain_moved(pos)
 ## 面板显示。kind 取 recruit / prepare / sortie。同一面板已开着时不重发。
 signal panel_opened(kind)
