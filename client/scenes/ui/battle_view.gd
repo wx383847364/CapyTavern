@@ -977,27 +977,18 @@ func _draw_hud_health(rect: Rect2, unit: Dictionary) -> void:
 		16, Color.WHITE, rect.size.x, HORIZONTAL_ALIGNMENT_CENTER)
 
 
-## 以角色本体为中心绘制普攻提示，并保留技能的实际落点、方向和接近提示。
+## 普攻只标记悬停敌人，技能继续显示射程、落点、方向和接近提示。
 func _draw_aim() -> void:
 	var aim: Dictionary = _snap.get("basic_attack_aim", _hud.get("aim", {}))
 	if not aim.get("show", false):
 		return
-	var reach: float = aim["reach"]
 	if aim.get("basic", false):
 		var attack_color := Color("ffb978") if aim["approach"] else Color("ffe4a1")
-		var circle_center: Vector2 = aim["origin"]
-		if not _controlled.is_empty():
-			circle_center = _body_center(_controlled)
-			var actor: BattleSpineActor = _spine_actors.get(_controlled["id"])
-			if actor != null:
-				# 取显示脚点与稳定头顶的中点。动作切换时圆心不跳动，射程仍取战斗规则。
-				var feet: Vector2 = _controlled["pos"]
-				circle_center = feet.lerp(actor.head_top(_controlled, _spine_row(_controlled)), 0.5)
-		_ground.draw_arc(circle_center, reach, 0, TAU, 96, Color(attack_color, 0.85), 2.0, true)
 		var enemy: Dictionary = _by_id.get(aim["target"], {})
 		if not enemy.is_empty():
 			_ground.draw_arc(enemy["pos"], aim["target_foot_radius"] + 4.0, 0, TAU, 40, attack_color, 2.0, true)
 		return
+	var reach: float = aim["reach"]
 	var center: Vector2 = aim["center"]
 	var color := Color("78c8ff") if aim["valid"] else Color("ff7278")
 	if reach > 0.0:

@@ -854,9 +854,9 @@ func _formal_attack_aim(tag: String, mage: BattleSim.Unit, enemy: BattleSim.Unit
 	_battle_key(KEY_A, true)
 	_battle_key(KEY_A, false)
 	var aim: Dictionary = view._snap.get("basic_attack_aim", {})
-	_check(tag + " A 准星与射程圈跟随悬停怪物，保持原队列",
+	_check(tag + " A 保留准星与悬停目标提示，保持原队列",
 		_scene._aim_key == "attack" and aim.get("target") == enemy.id and aim.get("approach") == true
-		and is_equal_approx(float(aim.get("reach", 0.0)), sim.basic_attack_reach(mage, enemy))
+		and aim.get("target_foot_radius") == enemy.foot_radius and not aim.has("reach")
 		and sim._skill_pending.size() == queued)
 	_formal_click(view, view.OUTPUT_PANEL.get_center(), MOUSE_BUTTON_LEFT)
 	_check(tag + " A 瞄准不将 HUD 点击变成战场指令", _scene._aim_key == "attack" and sim._skill_pending.size() == queued)
@@ -872,7 +872,7 @@ func _formal_attack_aim(tag: String, mage: BattleSim.Unit, enemy: BattleSim.Unit
 	_battle_key(KEY_A, false)
 	_battle_key(KEY_P, true)
 	_battle_key(KEY_P, false)
-	_check(tag + " 暂停清理 A 准星和射程圈", sim.paused and _scene._aim_key.is_empty() and not view._snap.has("basic_attack_aim"))
+	_check(tag + " 暂停清理 A 准星与悬停提示", sim.paused and _scene._aim_key.is_empty() and not view._snap.has("basic_attack_aim"))
 	_battle_key(KEY_P, true)
 	_battle_key(KEY_P, false)
 	enemy.pos = original_enemy_pos

@@ -321,7 +321,7 @@ func aim_view(key: String, pointer: Vector2, on_ground: bool) -> Dictionary:
 		"show": is_ground or matches or target_kind == "SELF", "target": -1 if is_ground or target_kind == "SELF" else target_id}
 
 
-## A 键普攻瞄准只读当前角色和悬停目标；射程圈半径与模拟的边缘判定完全一致。
+## A 键普攻提示只读悬停目标；提示颜色根据模拟层的边缘射程判定。
 func basic_attack_view(hovered_id: int = -1) -> Dictionary:
 	var actor := selected_unit()
 	if actor == null or not actor.alive or actor.attack_kind != "damage":
@@ -330,8 +330,8 @@ func basic_attack_view(hovered_id: int = -1) -> Dictionary:
 	if target == null or not target.alive or not target.selectable or target.side != "enemy":
 		target = null
 	var in_range: bool = target != null and sim.basic_attack_in_range(actor, target)
-	return {"basic": true, "show": true, "origin": actor.pos, "target": target.id if target != null else -1,
-		"reach": sim.basic_attack_reach(actor, target), "target_foot_radius": target.foot_radius if target != null else 0.0,
+	return {"basic": true, "show": true, "target": target.id if target != null else -1,
+		"target_foot_radius": target.foot_radius if target != null else 0.0,
 		"approach": target != null and not in_range}
 
 

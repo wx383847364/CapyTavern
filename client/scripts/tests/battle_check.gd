@@ -354,8 +354,8 @@ func _basic_attack_aim_case() -> void:
 	key.pressed = true
 	scene._unhandled_input(key)
 	var aim: Dictionary = view._snap.get("basic_attack_aim", {})
-	_check("A 进入准星且大体型悬停圈采用模拟射程", scene._aim_key == "attack"
-		and aim.get("target") == target.id and aim.get("reach") == sim.basic_attack_reach(warrior, target)
+	_check("A 保留准星和悬停提示，超距目标仍需接近", scene._aim_key == "attack"
+		and aim.get("target") == target.id and aim.get("target_foot_radius") == target.foot_radius and not aim.has("reach")
 		and aim.get("approach") == true and warrior.order_kind == "none")
 	scene._unhandled_input(key)
 	_check("重复 A 保持瞄准且不提前发指令", scene._aim_key == "attack" and warrior.order_kind == "none")

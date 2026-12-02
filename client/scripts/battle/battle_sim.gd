@@ -368,7 +368,7 @@ func basic_attack_distance(actor: Unit, target: Unit) -> float:
 	return maxf(0.0, actor.pos.distance_to(target.pos) - actor.foot_radius - target.foot_radius)
 
 
-## A 键射程圈使用同一公式的中心距半径；无悬停目标时以普通怪占地为基准。
+## 将占地边缘射程换算为中心距，供普攻追击和站位使用。
 func basic_attack_reach(actor: Unit, target: Unit = null) -> float:
 	if actor == null:
 		return 0.0
