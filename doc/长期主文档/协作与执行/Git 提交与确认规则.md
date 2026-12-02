@@ -1,6 +1,6 @@
 # Git 提交与确认规则
 
-本页固定 CapyTavern 的提交标题、八位编号、取号方式、确认口径和 hook 约束。所有人提交前按本页执行。
+本页是主仓 `CapyTavern` 与素材仓 `CapyTavernRes` 的共同提交规则。两仓使用同一份模块表、类型词表和流水号。第 8 节的 `origin` 地址及第 9 节的 `pre-commit` 约束适用于主仓。
 
 参考：GatebreakerArena `Client/doc/长期主文档/协作与执行/Git 提交建议与确认规则.md`。差异见文末。
 
@@ -33,13 +33,13 @@
 | `250` | 数值、配表、数据方案 |
 | `260` | 迭代记录 |
 | `270` | 客户端工程与逻辑：`client/**`（场景、脚本、存档、本地 Mock） |
-| `280` | 表现与资源：`client/assets/art/**`、`client/assets/ui/**`、`export/**`、Spine、UI、特效、适配 |
+| `280` | 表现与资源：`client/assets/art/**`、`client/assets/ui/**`、`export/**`，以及 `CapyTavernRes` 的 Spine、贴图、视频、UI 等素材 |
 | `290` | 服务端与协议：`server/**`、`protocol/**` |
 | `610` | 通用工程初始化、跨模块改动、无法稳定归类 |
 
 选择规则：
 
-- 按「改动主要落在哪」选，不按提交人岗位选。
+- 按「改动主要落在哪」选，不按提交人岗位选。素材更新用 `280 / 表现`，同一批素材只整理路径用 `280 / 架构`，两仓的提交工具和规则用 `230 / 流程`。
 - 文档与代码混合、确实无法拆分时用 `610`，并在正文说明为什么跨模块。
 - 新增模块必须先改本页，再使用；不要在提交里临时发明编号。
 
@@ -63,19 +63,22 @@
 
 ## 4. 取号
 
-提交前用脚本取号，不要手猜：
+将两仓放在同一父目录下，目录名分别为 `CapyTavern` 和 `CapyTavernRes`。提交前在目标仓库根目录运行主仓的取号脚本：
 
 ```bash
+# 主仓
 python3 tools/doc_maintenance/next_commit_id.py --module 230
-# 输出示例：[23000007]
+# 素材仓
+python3 ../CapyTavern/tools/doc_maintenance/next_commit_id.py --module 280
 ```
 
 规则：
 
-- 取号依据：`git log --all` 中同模块出现过的最大流水号 + 1。
+- 取号依据：合看两仓 `git log --all` 中同模块出现过的最大流水号，再加 1。取号前同步两仓的本地可见引用。目录名不符、任一仓缺失或历史读取失败时，脚本会报错并停止取号。
+- 启用前已有的无编号提交保留原提交信息，不计入流水号。
 - 取号后没能提交成功：该号可以复用。
 - 一旦提交，不复用、不回退、不为了凑整跳号。
-- 两个人同时准备提交时，后提交的人重新取号。
+- 同一模块跨两仓依次取号并提交。多个提交同时准备时，后提交的人重新取号。
 - 脚本只给编号；类型和摘要由提交人写。
 
 ## 5. 提交前检查
@@ -94,11 +97,7 @@ git config --get core.hooksPath
 # 期望输出：.githooks
 ```
 
-没有就执行：
-
-```bash
-bash tools/repo_maintenance/install_git_hooks.sh
-```
+没有就按第 9 节安装目标仓库的 hook。
 
 3. 补文档：
    - 工程级改动：补一份迭代记录并更新 `doc/迭代记录/迭代记录索引.md`。
@@ -177,11 +176,15 @@ git remote set-url origin git@github.com:wx383847364/CapyTavern.git
 - `commit-msg` 校验：八位编号、模块编号在表内、类型在词表内、摘要非空。
 - `fixup!`、`squash!`、`amend!` 开头的交互式 rebase 消息放行。
 - 不校验流水号是否连续；取号靠脚本，不靠 hook 猜。
-- `pre-commit` 拦截 `locks.md`、`dispatch.md` 和引擎生成物、导出物被误加入暂存区。
-- 安装：
+- 素材仓的 `.githooks/commit-msg` 调用同级主仓的校验器。
+- 主仓的 `pre-commit` 拦截 `locks.md`、`dispatch.md` 和引擎生成物、导出物被误加入暂存区。
+- 在目标仓库根目录执行对应的安装命令：
 
 ```bash
+# 主仓
 bash tools/repo_maintenance/install_git_hooks.sh
+# 素材仓
+git config --local core.hooksPath .githooks
 ```
 
 ## 10. 首次提交建议
