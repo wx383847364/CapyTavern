@@ -1,0 +1,16 @@
+[remap]
+
+importer="spine.atlas"
+type="SpineAtlasResource"
+uid="uid://ddkjnk6l54v7g"
+path="res://.godot/imported/rogue.atlas-aa5ff23708abc7d47d619b572847ae57.spatlas"
+
+[deps]
+
+source_file="res://assets/art/characters/rogue_sequence/rogue.atlas"
+dest_files=["res://.godot/imported/rogue.atlas-aa5ff23708abc7d47d619b572847ae57.spatlas"]
+
+[params]
+
+normal_map_prefix="n"
+specular_map_prefix="s"

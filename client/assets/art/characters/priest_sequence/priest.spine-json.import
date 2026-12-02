@@ -1,0 +1,14 @@
+[remap]
+
+importer="spine.json"
+type="SpineSkeletonFileResource"
+uid="uid://bf7wl467tyijb"
+path="res://.godot/imported/priest.spine-json-521e6fc4a510c7995b8b2b6e41d2078b.spjson"
+
+[deps]
+
+source_file="res://assets/art/characters/priest_sequence/priest.spine-json"
+dest_files=["res://.godot/imported/priest.spine-json-521e6fc4a510c7995b8b2b6e41d2078b.spjson"]
+
+[params]
+

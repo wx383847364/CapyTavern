@@ -1,0 +1,16 @@
+[remap]
+
+importer="spine.atlas"
+type="SpineAtlasResource"
+uid="uid://c72bjrg81c7sg"
+path="res://.godot/imported/warrior.atlas-334224c05cce6462a609fb91c9c61090.spatlas"
+
+[deps]
+
+source_file="res://assets/art/characters/warrior_sequence/warrior.atlas"
+dest_files=["res://.godot/imported/warrior.atlas-334224c05cce6462a609fb91c9c61090.spatlas"]
+
+[params]
+
+normal_map_prefix="n"
+specular_map_prefix="s"

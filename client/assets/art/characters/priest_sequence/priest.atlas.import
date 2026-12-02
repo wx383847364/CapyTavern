@@ -1,0 +1,16 @@
+[remap]
+
+importer="spine.atlas"
+type="SpineAtlasResource"
+uid="uid://b43tmchh1uw6n"
+path="res://.godot/imported/priest.atlas-54dcf277c82c60a611a12f316b6d2748.spatlas"
+
+[deps]
+
+source_file="res://assets/art/characters/priest_sequence/priest.atlas"
+dest_files=["res://.godot/imported/priest.atlas-54dcf277c82c60a611a12f316b6d2748.spatlas"]
+
+[params]
+
+normal_map_prefix="n"
+specular_map_prefix="s"

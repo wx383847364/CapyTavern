@@ -1,0 +1,14 @@
+[remap]
+
+importer="spine.json"
+type="SpineSkeletonFileResource"
+uid="uid://dp27lp1dmi68d"
+path="res://.godot/imported/rogue.spine-json-e0d992323d3ce5dbfa5486a2cc5c21f4.spjson"
+
+[deps]
+
+source_file="res://assets/art/characters/rogue_sequence/rogue.spine-json"
+dest_files=["res://.godot/imported/rogue.spine-json-e0d992323d3ce5dbfa5486a2cc5c21f4.spjson"]
+
+[params]
+
