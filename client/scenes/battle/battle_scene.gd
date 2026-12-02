@@ -677,15 +677,15 @@ func _dispatch_click(hit: Dictionary, pos: Vector2, secondary: bool) -> void:
 			var visible: BattleSim.Unit = sim.units.get(visible_id)
 			if hit.get("kind") == "portrait":
 				visible = sim.slot_unit(int(hit["slot"]))
+				if visible == null:
+					return
 			var friendly := visible != null and visible.side == "ally"
 			# 面板上的队友用战场脚点确认，世界命中仍以实际点击位置为落点。
 			if friendly and hit.get("kind") != "world_target":
 				pos = visible.pos
-			var enemy: BattleSim.Unit = null if friendly else sim.basic_attack_aim_target(controller.selected_unit(), pos, visible_id)
+			var enemy := sim.basic_attack_aim_target(controller.selected_unit(), visible_id)
 			_cancel_aim()
-			# 友方头顶血条可能在可走区外，仍交给移动命令裁剪合法脚点。
-			if enemy == null and not friendly and not sim.has_arena_point(pos):
-				return
+			# 场边装饰和世界血条交给移动命令裁剪落点，自动索敌只看角色视野。
 			hit = {"kind": "world_target", "id": enemy.id} if enemy != null else {}
 			attack_aim = true
 			secondary = true

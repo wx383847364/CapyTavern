@@ -457,13 +457,13 @@ func _attack_cursor_cases(formal: bool) -> void:
 	_check(label + " 可走场内点不可选血条回落为攻击移动",
 		view.hit_test(invalid_bar).get("id") == excluded.id and _attack_cursor_confirm(scene, invalid_bar, -1))
 
-	# 盖在 arena 之外的前景仍属于战场；HUD 和贴图之外不做近邻或射程回退。
+	# 可见前景交给移动裁剪，HUD 和贴图之外不会下发命令。
 	older.pos = Vector2(1600, 650)
 	newer.pos = standing
 	scene._refresh_view()
 	var ground := Vector2(500, 1030)
-	_check(label + " 不可走的前景作为地面", not sim.has_arena_point(ground)
-		and view.hit_test(ground).get("kind") == "hud" and _attack_cursor_confirm(scene, ground, newer.id))
+	_check(label + " 前景也按攻击移动处理，由模拟裁剪到可走区", not sim.has_arena_point(ground)
+		and view.hit_test(ground).get("kind") == "hud" and _attack_cursor_confirm(scene, ground, -1))
 	var outside := Vector2(-10, 520)
 	var before := sim._skill_pending.size()
 	var events_before := bus.lines.size()
@@ -529,7 +529,7 @@ func _attack_cursor_confirm(scene: BattleSceneScript, pos: Vector2, expected: in
 	return submitted.get("kind") == "attack" and submitted.get("target_id") == expected and actor.manual_target_id == expected
 
 
-## 两种点地均使用场景输入和固定步，构造敌人入圈、离圈、抵达与命令接管的时序。
+## 两种点地均使用场景输入和固定步，核对途中追击、击杀后续走、到点警戒及命令接管。
 func _attack_auto_move_cases(scene: BattleSceneScript, enemy: BattleSim.Unit, later: BattleSim.Unit, excluded: BattleSim.Unit) -> void:
 	var sim := scene.sim
 	var label := "自动普攻（正式） " if sim.formal_skill_sortie else "自动普攻（普通） "
@@ -554,17 +554,31 @@ func _attack_auto_move_cases(scene: BattleSceneScript, enemy: BattleSim.Unit, la
 	sim.step(dt)
 	var first_step := actor.pos.x > origin.x and actor.target_id == -1
 	var in_sight_only := (reach + BattleSim.BASIC_SIGHT_RADIUS) * 0.5
-	enemy.pos = actor.pos + Vector2(in_sight_only, 0)
+	enemy.pos = actor.pos - Vector2(in_sight_only, 0)
+	enemy.hp = 1.0
+	actor.next_attack_at = sim.time
 	var before_sight_on_route := actor.pos
 	sim.step(dt)
-	_check(label + " A 途中只在普攻射程内接敌，视野内的超距敌人不改变路线",
-		actor.pos.x > before_sight_on_route.x and actor.target_id == -1 and actor.order_pos == goal)
+	_check(label + " A 向右移动途中发现左侧视野内目标，转身接近且未超距出手",
+		actor.pos.x < before_sight_on_route.x and actor.target_id == enemy.id and enemy.hp == 1.0
+		and actor.order_kind == "move" and actor.order_pos == goal)
+	for step in 240:
+		if not enemy.alive:
+			break
+		sim.step(dt)
+	var killed_on_route := not enemy.alive and actor.order_kind == "move" and actor.order_pos == goal
+	var after_kill := actor.pos
+	sim.step(dt)
+	_check(label + " 击杀后继续向原落点走，无需再次下令",
+		killed_on_route and actor.pos.x > after_kill.x and actor.target_id == -1 and actor.order_pos == goal)
+	enemy.alive = true
+	enemy.hp = enemy.max_hp
 	enemy.pos = actor.pos + Vector2(0, -reach)
 	var before_hit := actor.pos
 	var hp_before := enemy.hp
 	actor.next_attack_at = sim.time
 	sim.step(dt)
-	_check(label + " A 两圈空则走，敌人正好入边缘则停下普攻且保留落点",
+	_check(label + " A 视野内无敌时走向落点，敌人进入射程边缘则停步普攻",
 		first_move and first_step and actor.pos == before_hit and enemy.hp < hp_before
 		and actor.target_id == enemy.id and actor.order_kind == "move" and actor.order_pos == goal)
 	var recent_hp := enemy.hp
@@ -572,7 +586,7 @@ func _attack_auto_move_cases(scene: BattleSceneScript, enemy: BattleSim.Unit, la
 	_check(label + " 普攻冷却仍停步", actor.pos == before_hit and enemy.hp == recent_hp)
 	enemy.pos = far
 	sim.step(dt)
-	_check(label + " 敌人离圈恢复原落点且不追", actor.pos.x > before_hit.x and is_equal_approx(actor.pos.y, origin.y)
+	_check(label + " 敌人离开视野后继续原路线", actor.pos.x > before_hit.x
 		and actor.order_pos == goal and actor.target_id == -1)
 	for step in 180:
 		if actor.order_kind == "none":
@@ -586,7 +600,7 @@ func _attack_auto_move_cases(scene: BattleSceneScript, enemy: BattleSim.Unit, la
 	_check(label + " A 抵达后仍能原地攻击后来入圈的敌人",
 		at_goal.distance_to(goal) <= 3.002 and actor.pos == at_goal and actor.order_kind == "none" and enemy.hp < after_arrival_hp)
 
-	# 到点后才按角色视野追击，视野边界包含，超界继续等候。
+	# 到点后继续按角色视野追击，视野边界包含，超界继续等候。
 	enemy.pos = actor.pos + Vector2(BattleSim.BASIC_SIGHT_RADIUS + 1, 0)
 	var waiting := actor.pos
 	sim.step(dt)
