@@ -8,8 +8,9 @@ const SCENE_UNITS_PER_METER := 100.0
 const SKILL_FIXED_STEP := 1.0 / 60.0
 const BASIC_DIRECTIONS := 32
 const BASIC_DETOUR_DIRECTIONS := 12
-# 鼠标周围以战斗坐标搜索，窗口缩放不改变这个半径。
+# 场景装饰上仍允许近邻选敌；警戒视野以角色脚点为中心，和镜头缩放无关。
 const BASIC_AIM_MOUSE_RADIUS := 80.0
+const BASIC_SIGHT_RADIUS := 500.0
 # 秒截止落在步边界时只消除累加浮点误差，仍取第一个真正到时的模拟步。
 const CLOCK_EPS := 0.0000000001
 
@@ -19,7 +20,7 @@ const SKILL_KEYS: Array[String] = ["q", "w", "e", "r"]
 const SLOT_COUNT := 4
 
 # 自动普攻的开启时机随移动或目标指令一起生效。
-enum BasicAuto { OFF, AFTER_ARRIVAL, ENABLED }
+enum BasicAuto { OFF, AFTER_ARRIVAL, ENABLED, IN_RANGE }
 
 
 class Unit:
@@ -380,27 +381,33 @@ func basic_attack_in_range(actor: Unit, target: Unit) -> bool:
 	return actor != null and target != null and actor.side == "ally" and actor.attack_kind == "damage" and target.side == "enemy" and target.alive and target.selectable and basic_attack_distance(actor, target) <= actor.attack_range
 
 
-## 自动选敌只挑当前可攻击且已经进入边缘射程的目标，距离相同按出生顺序。
-func _nearest_basic_enemy(actor: Unit) -> Unit:
+## 自动选敌按脚下边缘距离排序；警戒时也允许发现视野内的超距目标，同距按出生顺序。
+func _nearest_basic_enemy(actor: Unit, allow_chase: bool = false) -> Unit:
+	if actor == null or actor.side != "ally" or actor.attack_kind != "damage":
+		return null
 	var best: Unit = null
 	var best_distance := INF
 	for enemy: Unit in living("enemy"):
-		if not basic_attack_in_range(actor, enemy):
+		if not enemy.selectable:
 			continue
 		var distance := basic_attack_distance(actor, enemy)
+		if distance > actor.attack_range and (not allow_chase or actor.pos.distance_squared_to(enemy.pos) > BASIC_SIGHT_RADIUS * BASIC_SIGHT_RADIUS):
+			continue
 		if distance < best_distance:
 			best = enemy
 			best_distance = distance
 	return best
 
 
-## 按 A 确认一次普攻目标：可见命中、鼠标附近、角色射程内。只查询，不改变现有命令。
+## A 直接命中敌人才锁敌；可走地面保留落点，场边装饰沿用近邻和射程内选敌。
 func basic_attack_aim_target(actor: Unit, pointer: Vector2, visible_id: int) -> Unit:
 	if actor == null or not actor.alive or actor.attack_kind != "damage" or paused or finished or not pointer.is_finite():
 		return null
 	var visible: Unit = units.get(visible_id)
 	if visible != null and visible.side == "enemy" and visible.alive and visible.selectable:
 		return visible
+	if has_arena_point(pointer):
+		return null
 	var best: Unit = null
 	var best_distance_sq := BASIC_AIM_MOUSE_RADIUS * BASIC_AIM_MOUSE_RADIUS
 	# living 按出生顺序遍历，恰好在 80 单位可选，同距保留先出生者。
@@ -782,11 +789,11 @@ func set_controlled_actor(actor_id: int) -> void:
 		actor.target_id = -1
 
 
-## 当前角色和已有点地自动普攻指令的角色按个人命令推进，其余仍走原 AI。
+## 当前角色和已有自动攻击指令的角色按个人命令推进，其余仍走原 AI。
 func _tick_player_ally(actor: Unit, dt: float) -> void:
 	if not actor.cast.is_empty():
 		return
-	if actor.id == controlled_actor_id or actor.basic_auto == BasicAuto.ENABLED or actor.basic_auto == BasicAuto.AFTER_ARRIVAL:
+	if actor.id == controlled_actor_id or actor.basic_auto != BasicAuto.OFF:
 		_set_ai_evading(actor, false)
 		actor.target_id = -1
 		if actor.order_kind == "direction":
@@ -799,8 +806,8 @@ func _tick_player_ally(actor: Unit, dt: float) -> void:
 		if commanded == null or not commanded.alive or not commanded.selectable:
 			actor.manual_target_id = -1
 			actor.auto_target_id = -1
-			if actor.basic_auto == BasicAuto.ENABLED:
-				_try_auto_basic(actor)
+			if actor.basic_auto in [BasicAuto.ENABLED, BasicAuto.IN_RANGE]:
+				_try_auto_basic(actor, dt, actor.basic_auto == BasicAuto.ENABLED)
 			return
 		actor.target_id = commanded.id
 		if actor.attack_kind == "heal" and commanded.hp >= commanded.max_hp:
@@ -1846,7 +1853,7 @@ func _regen(unit: Unit, dt: float) -> void:
 		events.fire(&"resource_changed", [unit.id, unit.res_kind, value, int(unit.res_max)])
 
 
-## 手动施法接近优先，玩家方向走位也可在旧版战斗固定步推进。
+## 手动施法接近优先，非真人战斗也在相同固定步处理已明确下达的攻击移动。
 func _tick_ally(unit: Unit, dt: float) -> void:
 	if unit.statuses.has("ice_block"):
 		return
@@ -1887,7 +1894,10 @@ func _tick_ally(unit: Unit, dt: float) -> void:
 				elif target.hp < target.max_hp:
 					_try_attack(unit, target)
 				return
-	# 没有命令：只在射程内自动选目标，不追
+	if unit.basic_auto == BasicAuto.ENABLED:
+		_try_auto_basic(unit, dt, true)
+		return
+	# 没有警戒指令的普通战斗只在射程内出手。
 	if unit.attack_kind == "damage":
 		var current: Unit = units.get(unit.target_id)
 		if not basic_attack_in_range(unit, current):
@@ -1904,7 +1914,7 @@ func _tick_ally(unit: Unit, dt: float) -> void:
 			_try_attack(unit, current_ally)
 
 
-## 同一个移动命令保留原落点。A 在移动前查看射程，右键等到确定抵达才开普攻。
+## A 途中仅从射程内接敌并保留落点，抵达后进入警戒；右键到点后保持原地普攻。
 func _tick_order_move(unit: Unit, dt: float) -> void:
 	if unit.basic_auto == BasicAuto.ENABLED and _try_auto_basic(unit):
 		return
@@ -1914,16 +1924,23 @@ func _tick_order_move(unit: Unit, dt: float) -> void:
 		return
 	unit.order_kind = "none"
 	if unit.basic_auto == BasicAuto.AFTER_ARRIVAL:
-		unit.basic_auto = BasicAuto.ENABLED
+		unit.basic_auto = BasicAuto.IN_RANGE
+		_try_auto_basic(unit)
+	elif unit.basic_auto == BasicAuto.ENABLED:
+		# 已移动过一次，下一固定步再开始视野追击。
 		_try_auto_basic(unit)
 
 
-## 只在当前边缘射程内找目标；在冷却时也保留停步，敌人离圈后由原命令继续移动。
-func _try_auto_basic(unit: Unit) -> bool:
-	var target := _nearest_basic_enemy(unit)
+## 途中遇敌冷却也停步；警戒可以沿既有普攻路径接近视野内目标。
+func _try_auto_basic(unit: Unit, dt: float = 0.0, allow_chase: bool = false) -> bool:
+	var target := _nearest_basic_enemy(unit, allow_chase)
 	unit.target_id = target.id if target != null else -1
 	if target == null:
 		return false
+	if not basic_attack_in_range(unit, target):
+		_move_for_basic_attack(unit, target, dt, [])
+		if not basic_attack_in_range(unit, target):
+			return true
 	if ally_ai_enabled and time + CLOCK_EPS >= unit.next_attack_at:
 		_open_ally_combat(unit, target.id)
 	_try_attack(unit, target)

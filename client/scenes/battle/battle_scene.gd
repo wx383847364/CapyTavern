@@ -602,7 +602,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	# A 使用战斗内按键，既有方向移动仍由箭头和摇杆处理。
 	if event is InputEventKey and event.pressed and not event.ctrl_pressed and not event.meta_pressed and not event.alt_pressed and (event.physical_keycode == KEY_A or (event.physical_keycode == 0 and event.keycode == KEY_A)):
-		_toggle_basic_aim()
+		_enter_basic_aim()
 		_refresh_view()
 		return
 	if sim.player_controls:
@@ -664,7 +664,7 @@ func _on_click(pos: Vector2, secondary: bool) -> void:
 	_dispatch_click(_pointer_hit(pos, secondary), pos, secondary)
 
 
-## A 确认沿用目标或点地命令，附带自动普攻时机；装饰可选敌，空点落脚仍需在可走场内。
+## A 确认沿用锁敌和点地命令；点到战场队友时按鼠标位置攻击移动。
 func _dispatch_click(hit: Dictionary, pos: Vector2, secondary: bool) -> void:
 	if _leaving or sim == null or (_skill_validation_mode and not _skill_validation_current()):
 		return
@@ -672,18 +672,23 @@ func _dispatch_click(hit: Dictionary, pos: Vector2, secondary: bool) -> void:
 	if _aim_key == BASIC_AIM:
 		if secondary:
 			_cancel_aim()
-		elif hit.is_empty() or hit.get("kind") == "world_target":
+		elif hit.is_empty() or hit.get("kind") in ["world_target", "target", "portrait"]:
 			var visible_id := int(hit.get("id", -1))
 			var visible: BattleSim.Unit = sim.units.get(visible_id)
-			# 友方点击保持原选人或选目标入口；只有敌方和地面确认普攻。
-			if visible == null or visible.side == "enemy":
-				var enemy := sim.basic_attack_aim_target(controller.selected_unit(), pos, visible_id)
-				_cancel_aim()
-				if enemy == null and not sim.has_arena_point(pos):
-					return
-				hit = {"kind": "world_target", "id": enemy.id} if enemy != null else {}
-				attack_aim = true
-				secondary = true
+			if hit.get("kind") == "portrait":
+				visible = sim.slot_unit(int(hit["slot"]))
+			var friendly := visible != null and visible.side == "ally"
+			# 面板上的队友用战场脚点确认，世界命中仍以实际点击位置为落点。
+			if friendly and hit.get("kind") != "world_target":
+				pos = visible.pos
+			var enemy: BattleSim.Unit = null if friendly else sim.basic_attack_aim_target(controller.selected_unit(), pos, visible_id)
+			_cancel_aim()
+			# 友方头顶血条可能在可走区外，仍交给移动命令裁剪合法脚点。
+			if enemy == null and not friendly and not sim.has_arena_point(pos):
+				return
+			hit = {"kind": "world_target", "id": enemy.id} if enemy != null else {}
+			attack_aim = true
+			secondary = true
 	if hit.get("kind") == "retreat":
 		# 撤退按钮只受理主键，沿用原来的失败结果和回酒馆流程。
 		if not secondary and not _skill_validation_mode:
@@ -777,12 +782,11 @@ func _pointer_is_ground() -> bool:
 	return hit.is_empty() or hit.get("kind") == "world_target"
 
 
-## 普攻进入独立瞄准，牧师给出普疗提示；确认前只显示射程与指针。
-func _toggle_basic_aim() -> void:
-	var was_aiming := _aim_key == BASIC_AIM
-	_cancel_aim()
-	if was_aiming or sim.paused or _settings_open or _view == null or _skill_validation_mode:
+## 重复按 A 保持当前瞄准；确认前只显示射程与指针，牧师给出普疗提示。
+func _enter_basic_aim() -> void:
+	if _aim_key == BASIC_AIM or sim.paused or _settings_open or _view == null or _skill_validation_mode:
 		return
+	_cancel_aim()
 	var actor := controller.selected_unit()
 	if actor == null or not actor.alive:
 		return
@@ -853,7 +857,8 @@ func _player_click(hit: Dictionary, pos: Vector2, secondary: bool, attack_aim: b
 			var previous := controller.last_input
 			var actor := controller.selected_unit()
 			var goal := controller.player_right_click(pos, int(hit.get("id", -1)), attack_aim)
-			if goal.is_finite() and actor != null and not _remote_tracks.has(actor.id):
+			# 攻击移动首步可能就停下来出手，普通右键继续预测位移。
+			if not attack_aim and goal.is_finite() and actor != null and not _remote_tracks.has(actor.id):
 				var track: MotionTrack = _local_tracks.get(actor.id)
 				if track != null:
 					var from := track.move_origin()

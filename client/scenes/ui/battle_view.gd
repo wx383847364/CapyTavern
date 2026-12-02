@@ -68,6 +68,7 @@ const REASON_TEXT := {
 }
 const SKILL_TARGET_TEXT := {"SELF": "自身", "ALLY": "友方", "ENEMY": "敌方", "DIRECTION": "方向"}
 const RESOURCE_COLOR := {"rage": Color("e34a43"), "energy": Color("e0b341"), "mana": Color("4f8fe0")}
+const WORLD_RESOURCE_TRACK_COLOR := {"rage": Color("392127"), "energy": Color("392e1b"), "mana": Color("182b43")}
 const RESOURCE_NAME := {"rage": "怒气", "energy": "能量", "mana": "法力"}
 const ALLY_WORLD_HEALTH_SIZE := Vector2(100.0, 8.0)
 const ALLY_WORLD_HEALTH_GAP := 22.0
@@ -913,17 +914,17 @@ func _draw_world_label(unit: Dictionary, controlled: bool) -> void:
 		draw_polyline(PackedVector2Array([base + Vector2(-8, -12), base + Vector2(8, -12), base + Vector2(0, 0), base + Vector2(-8, -12)]), Color("ff777d"), 2.4, true)
 
 
-## 血条下方显示战士怒气和施法职业的法力，法师的蓝条加厚便于观察消耗。
+## 血条下方显示当前职业资源，怒气和能量同高，法师的法力条加厚便于观察消耗。
 func _draw_world_resource(unit: Dictionary, health: Rect2) -> void:
 	var kind: String = unit["res_kind"]
-	if unit["side"] != "ally" or kind not in ["rage", "mana"]:
+	if unit["side"] != "ally" or not WORLD_RESOURCE_TRACK_COLOR.has(kind):
 		return
-	var height := 5.0 if kind == "rage" else 4.0
-	if kind == "mana" and unit["kind"] == "mage":
-		height = 7.0
+	var height := 5.0
+	if kind == "mana":
+		height = 7.0 if unit["kind"] == "mage" else 4.0
 	var rect := Rect2(health.position.x, health.end.y + 2.0, health.size.x, height)
 	var fraction := clampf(float(unit["res"]) / maxf(1.0, float(unit["res_max"])), 0.0, 1.0)
-	draw_rect(rect, Color("392127") if kind == "rage" else Color("182b43"))
+	draw_rect(rect, WORLD_RESOURCE_TRACK_COLOR[kind])
 	draw_rect(Rect2(rect.position, Vector2(rect.size.x * fraction, rect.size.y)), RESOURCE_COLOR[kind])
 
 

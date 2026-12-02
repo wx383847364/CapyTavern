@@ -198,7 +198,7 @@ func cycle_target() -> void:
 		_tab_next = 1
 
 
-## A 确认和右键共用实战指令。只返回已接受的移动落点，供场景预览第一步。
+## A 确认和右键锁敌都开启警戒；只返回已接受的移动落点，供场景预览。
 func player_right_click(pos: Vector2, target_id: int = -1, attack_aim: bool = false) -> Vector2:
 	var actor := selected_unit()
 	if actor == null or not actor.alive or sim.finished or (_skill_input_mode and not _skill_binding_current()):
@@ -212,7 +212,8 @@ func player_right_click(pos: Vector2, target_id: int = -1, attack_aim: bool = fa
 	if target != null and actor.attack_kind == "heal" and target.side != "ally":
 		return Vector2.INF
 	var basic_auto := BattleSim.BasicAuto.OFF
-	if attack_aim:
+	# 没有操控角色的旧模拟调用仍把右键目标交给队友 AI。
+	if attack_aim or (sim.controlled_actor_id >= 0 and target != null and target.side == "enemy"):
 		basic_auto = BattleSim.BasicAuto.ENABLED
 	elif target == null and actor.attack_kind == "damage":
 		basic_auto = BattleSim.BasicAuto.AFTER_ARRIVAL
@@ -367,9 +368,12 @@ func on_right_click(world_pos: Vector2, seen_target_id: Variant = null, basic_au
 		target = sim.unit_at(world_pos, "ally")
 	if basic_auto == BattleSim.BasicAuto.AFTER_ARRIVAL and target != null and target.side == "ally" and actor.attack_kind == "damage":
 		target = null
-	# 纯右键目标不附带点地开启时机。
-	if basic_auto == BattleSim.BasicAuto.AFTER_ARRIVAL and (target != null or actor.attack_kind != "damage"):
-		basic_auto = BattleSim.BasicAuto.OFF
+	# 点地的到达逻辑不用于目标指令；攻击命令开启警戒，普疗沿用原行为。
+	if basic_auto == BattleSim.BasicAuto.AFTER_ARRIVAL:
+		if actor.attack_kind != "damage":
+			basic_auto = BattleSim.BasicAuto.OFF
+		elif target != null and target.side == "enemy":
+			basic_auto = BattleSim.BasicAuto.ENABLED
 	if _skill_input_mode:
 		if target != null:
 			if sim.formal_skill_sortie and target.side != ("ally" if actor.attack_kind == "heal" else "enemy"):

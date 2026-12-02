@@ -334,7 +334,7 @@ func _basic_attack_boundary_case() -> void:
 	_check("牧师普疗继续使用 400 中心距", priest.attack_range == 400.0 and not sim._ally_basic_in_range(priest, warrior))
 
 
-## 用战斗场景实际入口对比 A 确认和右键，并检查空地、Esc、HUD、技能和退场。
+## 用战斗场景输入核对重复 A、左键确认、右键取消并接管，以及 Esc 和牧师提示。
 func _basic_attack_aim_case() -> void:
 	var made := _make(["warrior", "rogue", "mage", "priest"], 77)
 	var scene := BattleSceneScript.new()
@@ -357,6 +357,8 @@ func _basic_attack_aim_case() -> void:
 	_check("A 进入准星且大体型悬停圈采用模拟射程", scene._aim_key == "attack"
 		and aim.get("target") == target.id and aim.get("reach") == sim.basic_attack_reach(warrior, target)
 		and aim.get("approach") == true and warrior.order_kind == "none")
+	scene._unhandled_input(key)
+	_check("重复 A 保持瞄准且不提前发指令", scene._aim_key == "attack" and warrior.order_kind == "none")
 	var health := view._world_health_rect(view._by_id[target.id]).get_center()
 	scene._on_click(health, false)
 	_check("A 左键怪物头顶血条共用右键攻击", warrior.order_kind == "attack"
@@ -437,47 +439,26 @@ func _attack_cursor_cases(formal: bool) -> void:
 		and _attack_cursor_confirm(scene, health, older.id))
 	_check(label + " 直接点远敌确实接近后才命中", _attack_cursor_pursuit(sim, actor, older, origin))
 
-	# 下列两只候选均不挡住鼠标点本体，因此同时验证地面流程和选敌排序。
+	# 空地落点优先，即使有敌人靠近鼠标或已经进入普攻射程，仍发出攻击移动。
 	actor.pos = origin
 	excluded.alive = false
-	var cases: Array[Dictionary] = [
-		{"name": "鼠标周围选较近者", "first": point + Vector2(65, 0), "second": point - Vector2(40, 0), "id": newer.id},
-		{"name": "鼠标同距按出生顺序", "first": point + Vector2(60, 0), "second": point - Vector2(60, 0), "id": older.id},
-		{"name": "鼠标 80 边界包含", "first": point + Vector2(80, 0), "second": point - Vector2(81, 0), "id": older.id},
-		{"name": "80 之外回退命中射程边界", "first": standing, "second": point + Vector2(81, 0), "id": older.id},
-		{"name": "鼠标优先于身边射程内", "first": standing, "second": point + Vector2(55, 0), "id": newer.id},
-		{"name": "回退按角色边缘距离取最近", "first": origin - Vector2(reach - 1.0, 0), "second": origin + Vector2(28, 0), "id": newer.id},
-		{"name": "角色边缘同距按出生顺序", "first": origin + Vector2(45, 0), "second": origin - Vector2(45, 0), "id": older.id},
-		{"name": "鼠标与射程都超界时移动到点击处", "first": standing + Vector2(1, 0), "second": point + Vector2(81, 0), "id": -1},
-	]
-	for entry: Dictionary in cases:
-		older.pos = entry["first"]
-		newer.pos = entry["second"]
-		scene._refresh_view()
-		_check(label + " " + String(entry["name"]), view.hit_test(point).is_empty()
-			and _attack_cursor_confirm(scene, point, int(entry["id"])))
-
 	older.pos = standing
-	newer.pos = point + Vector2(65, 0)
+	newer.pos = point + Vector2(55, 0)
 	scene._refresh_view()
-	_check(label + " 点近鼠标的远敌确实追击",
-		_attack_cursor_confirm(scene, point, newer.id) and _attack_cursor_pursuit(sim, actor, newer, origin))
-	actor.pos = origin
-	older.pos = point + Vector2(30, 0)
-	older.alive = false
-	newer.pos = point + Vector2(64, 0)
-	excluded.pos = point - Vector2(36, 0)
+	_check(label + " 地面总是提交攻击移动，不会锁鼠标附近或射程内的敌人",
+		view.hit_test(point).is_empty() and _attack_cursor_confirm(scene, point, -1))
+
+	# 无效敌人命中回落为攻击移动，不能被直接锁定。
+	excluded.pos = point + Vector2(20, 0)
 	excluded.alive = true
 	excluded.selectable = false
 	scene._refresh_view()
-	_check(label + " 鼠标附近跳过死亡与不可选目标", _attack_cursor_confirm(scene, point, newer.id))
-	excluded.pos = point + Vector2(20, 0)
-	scene._refresh_view()
 	var invalid_bar := view._world_health_rect(view._by_id[excluded.id]).get_center()
-	_check(label + " 点不可选血条回退到有效目标",
-		view.hit_test(invalid_bar).get("id") == excluded.id and _attack_cursor_confirm(scene, invalid_bar, newer.id))
+	_check(label + " 可走场内点不可选血条回落为攻击移动",
+		view.hit_test(invalid_bar).get("id") == excluded.id and _attack_cursor_confirm(scene, invalid_bar, -1))
 
 	# 盖在 arena 之外的前景仍属于战场；HUD 和贴图之外不做近邻或射程回退。
+	older.pos = Vector2(1600, 650)
 	newer.pos = standing
 	scene._refresh_view()
 	var ground := Vector2(500, 1030)
@@ -487,14 +468,17 @@ func _attack_cursor_cases(formal: bool) -> void:
 	var before := sim._skill_pending.size()
 	var events_before := bus.lines.size()
 	for blocked: Vector2 in [outside, view.OUTPUT_PANEL.get_center(), view.TIMER_PANEL.get_center()]:
-		scene._toggle_basic_aim()
+		scene._enter_basic_aim()
 		scene._on_click(blocked, false)
 		_check(label + " HUD 及战场外保持瞄准且不下令 " + str(blocked),
 			scene._aim_key == "attack" and sim._skill_pending.size() == before and bus.lines.size() == events_before)
 		scene._cancel_aim()
-	scene._toggle_basic_aim()
-	scene._on_click(view._world_health_rect(view._by_id[ally.id]).get_center(), false)
-	_check(label + " 友方继续纯选目标", actor.selected_target_id == ally.id and sim._skill_pending.size() == before and bus.lines.size() == events_before)
+	var ally_bar := view._world_health_rect(view._by_id[ally.id]).get_center()
+	_check(label + " 点战场队友的血条确认攻击移动，按点击位置落脚",
+		_attack_cursor_confirm(scene, ally_bar, -1) and scene._aim_key.is_empty())
+	_check(label + " 点队友头像确认攻击移动，按队友脚点落脚",
+		_attack_cursor_confirm(scene, view._portrait_rect(1).get_center(), -1, ally.pos))
+	scene._enter_basic_aim()
 	var key := InputEventKey.new()
 	key.physical_keycode = KEY_P
 	key.pressed = true
@@ -502,7 +486,7 @@ func _attack_cursor_cases(formal: bool) -> void:
 	_check(label + " 暂停取消瞄准", sim.paused and scene._aim_key.is_empty())
 	scene._unhandled_input(key)
 	scene.controller.select_slot(1)
-	scene._toggle_basic_aim()
+	scene._enter_basic_aim()
 	_check(label + " 牧师维持普疗提示", scene._aim_key.is_empty() and scene._toast.contains("普疗"))
 	scene._on_click(view._world_health_rect(view._by_id[sim.slot_unit(0).id]).get_center(), true)
 	sim.step(BattleSim.SKILL_FIXED_STEP)
@@ -511,8 +495,9 @@ func _attack_cursor_cases(formal: bool) -> void:
 	scene.free()
 
 
-## 走 A 与场景鼠标入口；验证正式场只入队一条命令，并随命令开启自动普攻。
-func _attack_cursor_confirm(scene: BattleSceneScript, pos: Vector2, expected: int) -> bool:
+## 走 A 与场景鼠标入口；正式场只入队一条命令。头像确认时另传预期世界落点。
+func _attack_cursor_confirm(scene: BattleSceneScript, pos: Vector2, expected: int, goal: Vector2 = Vector2.INF) -> bool:
+	var landing := goal if goal.is_finite() else pos
 	var sim := scene.sim
 	var actor := scene.controller.selected_unit()
 	var old_move := actor.pos + Vector2(0, 100)
@@ -534,13 +519,13 @@ func _attack_cursor_confirm(scene: BattleSceneScript, pos: Vector2, expected: in
 		if command.get("basic_auto") != BattleSim.BasicAuto.ENABLED:
 			return false
 		if expected < 0:
-			return command["kind"] == "move" and command["payload"].get("pos") == pos and actor.order_pos == old_move
+			return command["kind"] == "move" and command["payload"].get("pos") == landing and actor.order_pos == old_move
 		return command["kind"] == "target" and command["payload"].get("target_id", -1) == expected
 	if sim.events.lines.size() != event_count + 1 or actor.basic_auto != BattleSim.BasicAuto.ENABLED:
 		return false
 	var submitted: Dictionary = JSON.parse_string(sim.events.lines[-1])
 	if expected < 0:
-		return submitted.get("kind") == "move" and actor.order_pos == pos
+		return submitted.get("kind") == "move" and actor.order_pos == sim._clamp_feet(actor, landing)
 	return submitted.get("kind") == "attack" and submitted.get("target_id") == expected and actor.manual_target_id == expected
 
 
@@ -568,6 +553,12 @@ func _attack_auto_move_cases(scene: BattleSceneScript, enemy: BattleSim.Unit, la
 	var first_move := _attack_cursor_confirm(scene, goal, -1)
 	sim.step(dt)
 	var first_step := actor.pos.x > origin.x and actor.target_id == -1
+	var in_sight_only := (reach + BattleSim.BASIC_SIGHT_RADIUS) * 0.5
+	enemy.pos = actor.pos + Vector2(in_sight_only, 0)
+	var before_sight_on_route := actor.pos
+	sim.step(dt)
+	_check(label + " A 途中只在普攻射程内接敌，视野内的超距敌人不改变路线",
+		actor.pos.x > before_sight_on_route.x and actor.target_id == -1 and actor.order_pos == goal)
 	enemy.pos = actor.pos + Vector2(0, -reach)
 	var before_hit := actor.pos
 	var hp_before := enemy.hp
@@ -595,6 +586,23 @@ func _attack_auto_move_cases(scene: BattleSceneScript, enemy: BattleSim.Unit, la
 	_check(label + " A 抵达后仍能原地攻击后来入圈的敌人",
 		at_goal.distance_to(goal) <= 3.002 and actor.pos == at_goal and actor.order_kind == "none" and enemy.hp < after_arrival_hp)
 
+	# 到点后才按角色视野追击，视野边界包含，超界继续等候。
+	enemy.pos = actor.pos + Vector2(BattleSim.BASIC_SIGHT_RADIUS + 1, 0)
+	var waiting := actor.pos
+	sim.step(dt)
+	_check(label + " 视野外敌人不触发追击", actor.pos == waiting and actor.target_id == -1)
+	enemy.pos = actor.pos + Vector2(BattleSim.BASIC_SIGHT_RADIUS, 0)
+	actor.next_attack_at = sim.time
+	var chase_hp := enemy.hp
+	sim.step(dt)
+	_check(label + " 到点警戒时发现恰好进入视野的超距敌人并接近",
+		actor.target_id == enemy.id and actor.pos.x > waiting.x and enemy.hp == chase_hp)
+	for step in 240:
+		if enemy.hp < chase_hp:
+			break
+		sim.step(dt)
+	_check(label + " 接近后到普攻射程出手", enemy.hp < chase_hp and sim.basic_attack_in_range(actor, enemy))
+
 	# 右键可覆盖已有 A 状态，途中把敌人放在两侧可达射程内，禁止停步或抢先出手。
 	actor.pos = origin
 	enemy.pos = goal + Vector2(0, -reach * 0.75)
@@ -611,7 +619,7 @@ func _attack_auto_move_cases(scene: BattleSceneScript, enemy: BattleSim.Unit, la
 		during_move = during_move and enemy.hp == hp_before_right and actor.target_id == -1
 	_check(label + " 右键途中经过射程不出手，抵达才攻击",
 		during_move and actor.pos.distance_to(goal) <= 3.002 and actor.order_kind == "none"
-		and actor.basic_auto == BattleSim.BasicAuto.ENABLED and enemy.hp < hp_before_right)
+		and actor.basic_auto == BattleSim.BasicAuto.IN_RANGE and enemy.hp < hp_before_right)
 	enemy.pos = far
 	later.pos = actor.pos + Vector2(0, -sim.basic_attack_reach(actor, later) * 0.8)
 	var later_hp := later.hp
@@ -630,7 +638,7 @@ func _attack_auto_move_cases(scene: BattleSceneScript, enemy: BattleSim.Unit, la
 		if actor.order_kind == "none":
 			break
 	var empty_arrival := actor.pos
-	var armed_without_target := actor.basic_auto == BattleSim.BasicAuto.ENABLED and actor.target_id == -1
+	var armed_without_target := actor.basic_auto == BattleSim.BasicAuto.IN_RANGE and actor.target_id == -1
 	later.pos = actor.pos + Vector2(0, -sim.basic_attack_reach(actor, later) * 0.8)
 	later_hp = later.hp
 	actor.next_attack_at = sim.time
@@ -644,7 +652,7 @@ func _attack_auto_move_cases(scene: BattleSceneScript, enemy: BattleSim.Unit, la
 	later.pos = far - Vector2(0, 100)
 	mate.pos = Vector2(740, 640)
 	scene._refresh_view()
-	scene._toggle_basic_aim()
+	scene._enter_basic_aim()
 	scene._on_click(goal, false)
 	var friendly := scene._view.call("_world_health_rect", scene._view._by_id[mate.id]) as Rect2
 	scene._on_click(friendly.get_center(), true)
@@ -673,7 +681,7 @@ func _attack_auto_move_cases(scene: BattleSceneScript, enemy: BattleSim.Unit, la
 	scene._on_click(enemy_bar.get_center(), true)
 	sim.step(dt)
 	_check(label + " 右键敌人接管且沿用原显式目标",
-		actor.manual_target_id == enemy.id and actor.basic_auto == BattleSim.BasicAuto.OFF)
+		actor.manual_target_id == enemy.id and actor.basic_auto == BattleSim.BasicAuto.ENABLED)
 	scene._refresh_view()
 	enemy_bar = scene._view.call("_world_health_rect", scene._view._by_id[enemy.id]) as Rect2
 	var locked := _attack_cursor_confirm(scene, enemy_bar.get_center(), enemy.id)
