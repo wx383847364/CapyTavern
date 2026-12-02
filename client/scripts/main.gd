@@ -20,10 +20,13 @@ const ACTIONS: PackedStringArray = [
 @onready var _echo: Label = $Echo
 
 
-## 从工程版本设置标题与启动日志，场景切换继续使用同一个窗口。
+## 读取本批版本，窗口和场景内共用同一个显示值。
 func _ready() -> void:
 	var project_name := String(ProjectSettings.get_setting("application/config/name"))
 	var version := String(ProjectSettings.get_setting("application/config/version"))
+	var build_number := String(ProjectSettings.get_setting("application/config/build_number", ""))
+	if not build_number.is_empty():
+		version += "." + build_number
 	get_tree().root.title = "%s v%s" % [project_name, version]
 	TavernEvents.diagnostic("application_started", {"engine": Engine.get_version_info().string, "scene": scene_file_path, "display": DisplayServer.get_name(), "user_dir": OS.get_user_data_dir(), "args": Array(OS.get_cmdline_user_args())})
 	TavernEvents.observe_window(get_tree().root)
@@ -36,6 +39,7 @@ func _ready() -> void:
 		TavernEvents.diagnostic("exit_requested", {"initiator": "save_cli", "reason": "save_cli_completed", "intended_code": code})
 		get_tree().quit(code)
 		return
+	_show_version(version)
 	for count in range(1, 5):
 		var button: Button = get_node("Menu/Start%d" % count)
 		button.pressed.connect(_start.bind(count))
@@ -48,6 +52,26 @@ func _ready() -> void:
 		# 没带参数：进酒馆。--p0 留给 P0 的 12 个动作回显页，--battle / --do 行为不变。
 		TavernEvents.diagnostic("scene_requested", {"from": scene_file_path, "to": TAVERN_SCENE})
 		get_tree().change_scene_to_file.call_deferred(TAVERN_SCENE)
+
+
+## 把只读版本文字挂到根窗口，切换酒馆、战斗和结果页时持续显示。
+func _show_version(version: String) -> void:
+	var layer := CanvasLayer.new()
+	layer.name = "GameVersion"
+	layer.layer = 21
+	var label := Label.new()
+	label.text = "v" + version
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.add_theme_font_size_override("font_size", 22)
+	label.add_theme_color_override("font_color", Color("fff0d4"))
+	label.add_theme_color_override("font_outline_color", Color("211714"))
+	label.add_theme_constant_override("outline_size", 6)
+	layer.add_child(label)
+	# 主场景 _ready 时根窗口正在建树，下一帧再加常驻层。
+	get_tree().root.add_child.call_deferred(layer)
+	label.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
+	label.offset_left = 16.0
+	label.offset_top = -42.0
 
 
 ## 主菜单正常切场景也会退出树，不能将此记录解释为进程已结束。

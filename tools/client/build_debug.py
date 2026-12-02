@@ -8,6 +8,8 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
+import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -72,17 +74,70 @@ def publish(candidate, destination):
         raise OSError(error, os.strerror(error), str(destination))
 
 
+def read_game_version(project):
+    """从快照的 Godot application 段读取唯一的三段游戏版本。"""
+    settings = (project / "project.godot").read_text(encoding="utf-8")
+    application = re.search(r"(?ms)^\[application\][^\n]*\n(.*?)(?=^\[|\Z)", settings)
+    if application is not None:
+        version = re.search(
+            r'(?m)^[ \t]*config/version[ \t]*=[ \t]*"([0-9]+\.[0-9]+\.[0-9]+)"[ \t]*(?:;[^\n]*)?$',
+            application[1],
+        )
+        if version is not None:
+            return version[1]
+    raise RuntimeError("project.godot 的 application/config/version 必须是三段数字版本")
+
+
+def next_build_number(destination):
+    """按上一批双端元数据取号；只有首次导出或旧版无独立构建号才从 1 开始。"""
+    if not destination.exists():
+        return "1"
+
+    plist_path = destination / "CapyTavern.app/Contents/Info.plist"
+    web_path = destination / "web/index.html"
+    if not plist_path.is_file() or not web_path.is_file():
+        raise RuntimeError("上一次试玩产物不完整，请恢复同批 Mac 和 Web 产物后重新构建")
+    try:
+        with plist_path.open("rb") as source:
+            info = plistlib.load(source)
+    except plistlib.InvalidFileException as error:
+        raise RuntimeError("上一次 Mac 试玩的 Info.plist 无效") from error
+    mac_version = info.get("CFBundleShortVersionString", "")
+    mac_build = info.get("CFBundleVersion", "")
+    html = web_path.read_text(encoding="utf-8")
+    web_versions = re.findall(r'<meta name="capytavern-version" content="([^"]*)">', html)
+    web_builds = re.findall(r'<meta name="capytavern-build" content="([^"]*)">', html)
+    # 旧导出直接用三段版本填 CFBundleVersion，网页当时也没有独立版本元数据。
+    if not web_versions and not web_builds and mac_build == mac_version and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", str(mac_version)):
+        return "1"
+    if web_versions != [mac_version] or web_builds != [mac_build] or not re.fullmatch(r"[1-9][0-9]*", str(mac_build)):
+        raise RuntimeError("上一次 Mac 和 Web 版本元数据缺失或不一致，请恢复同批产物后重新构建")
+    return str(int(mac_build) + 1)
+
+
 def build_debug(repo, build):
-    """从同一快照导出两种产物，全部验证通过后替换上一次试玩包。"""
+    """从同一快照导出两端，统一编号批次的运行时和包版本，验证后一起发布。"""
     build.mkdir(exist_ok=True)
     lock_fd = os.open(build, os.O_RDONLY)
     try:
         # 以构建目录作进程锁，串行发布，同时避免在目录里留下锁文件。
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        destination = build / "debug"
+        # 锁内从已发布的成对产物取号；失败时旧包仍在，重试继续使用同一个下一号。
+        build_number = next_build_number(destination)
         with tempfile.TemporaryDirectory(prefix=".debug-", dir=build) as directory:
             staging = Path(directory)
             project = staging / "client"
             shutil.copytree(repo / "client", project, ignore=shutil.ignore_patterns(".godot", ".DS_Store"))
+            game_version = read_game_version(project)
+            display_version = f"{game_version}.{build_number}"
+            # 两端 PCK 从同一个快照读取构建号，编辑器直接运行继续读三段游戏版本。
+            settings_path = project / "project.godot"
+            settings = settings_path.read_text(encoding="utf-8")
+            settings_path.write_text(settings.replace(
+                "[application]\n", f'[application]\nconfig/build_number="{build_number}"\n', 1
+            ), encoding="utf-8")
+            print(f"构建批次 {display_version}", flush=True)
             candidate = staging / "next"
             web = candidate / "web"
             web.mkdir(parents=True)
@@ -96,7 +151,8 @@ def build_debug(repo, build):
             shutil.copy2(project / "data/fonts/NotoSansSC-OFL.txt", web)
 
             # 导出可能成功退出却缺少文件，发布前核对可执行文件和网页启动资源。
-            if not (app / "Contents/Info.plist").is_file() or not any(
+            info_path = app / "Contents/Info.plist"
+            if not info_path.is_file() or not any(
                 path.is_file() and os.access(path, os.X_OK) for path in (app / "Contents/MacOS").glob("*")
             ):
                 raise RuntimeError("Mac App 缺少入口文件")
@@ -120,8 +176,33 @@ def build_debug(repo, build):
                 with path.open("rb") as module:
                     if module.read(8) != b"\x00asm\x01\x00\x00\x00":
                         raise RuntimeError(f"Web 导出的模块无效 {name}")
-            if web_release_name not in (web / "index.html").read_text(encoding="utf-8"):
+            index_path = web / "index.html"
+            index_html = index_path.read_text(encoding="utf-8")
+            if web_release_name not in index_html:
                 raise RuntimeError(f"Web 导出未配置 Spine Release 模块 {web_release_name}")
+
+            # 从同一个快照取游戏版本，网页与 App 共用本次自动分配的构建号。修改 plist 必须在封签前完成。
+            head, closing_tag, rest = index_html.partition("</head>")
+            # 保留导出器生成的产品名，浏览器标签页附上同一批完整版本。
+            head, titles = re.subn(r"(<title>[^<]*)(</title>)",
+                                   lambda match: f"{match[1]} v{display_version}{match[2]}", head, count=1)
+            if titles != 1:
+                raise RuntimeError("Web 导出缺少页面标题，无法显示版本")
+            if not closing_tag:
+                raise RuntimeError("Web 导出缺少 </head>，无法写入版本元数据")
+            with info_path.open("rb") as source:
+                info = plistlib.load(source)
+            info["CFBundleShortVersionString"] = game_version
+            info["CFBundleVersion"] = build_number
+            with info_path.open("wb") as output:
+                plistlib.dump(info, output, sort_keys=False)
+            index_path.write_text(
+                head
+                + f'\t<meta name="capytavern-version" content="{game_version}">\n'
+                + f'\t\t<meta name="capytavern-build" content="{build_number}">\n\t'
+                + closing_tag + rest,
+                encoding="utf-8",
+            )
 
             # Web 静态目录和 Mac 资源目录各自带原样许可，随对应产物交付。
             for name in ("Spine-Runtimes-LICENSE.txt", "godot-cpp-LICENSE.md"):
@@ -136,13 +217,13 @@ def build_debug(repo, build):
             subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(app)], check=True)
             # 递归核对所有架构和内嵌代码，任何签名错误都由临时目录回收，旧产物仍可使用。
             subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)], check=True)
-            publish(candidate, build / "debug")
+            publish(candidate, destination)
     finally:
         os.close(lock_fd)
 
 
 def main():
-    """构建试玩包，或在本机 8765 端口预览上一次完整产物。"""
+    """自动递增构建号，或在本机 8765 端口预览上一次产物。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serve", action="store_true", help="启动本地 Web 预览")
     args = parser.parse_args()
