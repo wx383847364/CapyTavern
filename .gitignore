@@ -13,8 +13,7 @@ Logs/
 
 # 导出物
 export/
-/build/*
-!/build/debug/
+/build/
 
 # macOS
 .DS_Store

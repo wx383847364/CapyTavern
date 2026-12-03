@@ -4,6 +4,8 @@
 import argparse
 import ctypes
 import fcntl
+import hashlib
+import json
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import os
@@ -115,7 +117,7 @@ def next_build_number(destination):
     return str(int(mac_build) + 1)
 
 
-def build_debug(repo, build):
+def build_debug(repo, build, release_commit=None):
     """从同一快照导出两端，统一编号批次的运行时和包版本，验证后一起发布。"""
     build.mkdir(exist_ok=True)
     lock_fd = os.open(build, os.O_RDONLY)
@@ -128,7 +130,14 @@ def build_debug(repo, build):
         with tempfile.TemporaryDirectory(prefix=".debug-", dir=build) as directory:
             staging = Path(directory)
             project = staging / "client"
-            shutil.copytree(repo / "client", project, ignore=shutil.ignore_patterns(".godot", ".DS_Store"))
+            if release_commit:
+                # 从提交提取客户端，发布包不会夹带本机未跟踪资源。
+                archive = staging / "client.tar"
+                subprocess.run(["git", "-C", str(repo), "archive", "-o", str(archive), release_commit, "client"], check=True)
+                subprocess.run(["tar", "-xf", str(archive), "-C", str(staging)], check=True)
+                archive.unlink()
+            else:
+                shutil.copytree(repo / "client", project, ignore=shutil.ignore_patterns(".godot", ".DS_Store"))
             game_version = read_game_version(project)
             display_version = f"{game_version}.{build_number}"
             # 两端 PCK 从同一个快照读取构建号，编辑器直接运行继续读三段游戏版本。
@@ -218,14 +227,92 @@ def build_debug(repo, build):
             # 递归核对所有架构和内嵌代码，任何签名错误都由临时目录回收，旧产物仍可使用。
             subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)], check=True)
             publish(candidate, destination)
+            if release_commit:
+                publish_release(destination, staging, release_commit, display_version)
     finally:
         os.close(lock_fd)
+
+
+RELEASE_REPO = "wx383847364/CapyTavern"
+RELEASE_ASSETS = ("CapyTavern-macOS.zip", "CapyTavern-Web.zip")
+RELEASE_TAG = re.compile(r"playtest-v[0-9]+(?:\.[0-9]+){3}-[0-9a-f]{12}")
+
+
+def release_source(repo):
+    """发布只使用已推到远端 main 的客户端提交和发布脚本。"""
+    def git(*args):
+        """从项目仓读取提交、状态和远端引用。"""
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+    commit = git("rev-parse", "HEAD")
+    if git("status", "--porcelain", "--", "tools/client"):
+        raise RuntimeError("发布前请提交构建工具的改动")
+    remote = git("ls-remote", "--exit-code", "origin", "refs/heads/main").split()
+    if remote != [commit, "refs/heads/main"]:
+        raise RuntimeError("发布源码须与远端 main 一致")
+    return commit
+
+
+def publish_release(destination, staging, commit, version):
+    """上传到草稿并核对远端摘要，发布成功后才删除旧试玩附件。"""
+    def gh(*args):
+        """通过 GitHub CLI 调用指定仓库的 Release 接口。"""
+        return subprocess.check_output(["gh", *args], text=True).strip()
+
+    def api(path, *args):
+        """读取 Release 元数据并限制到当前试玩仓库。"""
+        result = gh("api", f"repos/{RELEASE_REPO}/{path}", *args)
+        return json.loads(result) if result else None
+
+    # 记录本次上传开始前的正式试玩版，清理范围不包含同时发布的新版。
+    previous = [
+        item for page in api("releases?per_page=100", "--paginate", "--slurp")
+        for item in page if not item["draft"] and RELEASE_TAG.fullmatch(item["tag_name"])
+    ]
+    if any(item.get("immutable") for item in previous):
+        raise RuntimeError("旧试玩 Release 已设为不可变，无法轮换附件")
+    mac, web = [staging / name for name in RELEASE_ASSETS]
+    subprocess.run(["ditto", "-c", "-k", "--keepParent", str(destination / "CapyTavern.app"), str(mac)], check=True)
+    shutil.make_archive(str(web.with_suffix("")), "zip", destination, "web")
+    expected = {}
+    for path in (mac, web):
+        with path.open("rb") as source:
+            digest = hashlib.sha256()
+            for block in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(block)
+        expected[path.name] = (path.stat().st_size, "sha256:" + digest.hexdigest())
+
+    tag = f"playtest-v{version}-{commit[:12]}"
+    gh("release", "create", tag, "--draft", "--target", commit, "--title",
+       f"CapyTavern 试玩 v{version}", "--notes",
+       f"源码提交 {commit}。Web 解压后运行 python3 -m http.server 8765，再访问 /web/。",
+       "--repo", RELEASE_REPO)
+    gh("release", "upload", tag, str(mac), str(web), "--repo", RELEASE_REPO)
+    draft = json.loads(gh("release", "view", tag, "--json", "databaseId", "--repo", RELEASE_REPO))
+    release_id = draft["databaseId"]
+    uploaded = api(f"releases/{release_id}/assets")
+    actual = {item["name"]: (item["size"], item["digest"]) for item in uploaded if item["state"] == "uploaded"}
+    if actual != expected:
+        raise RuntimeError("远端附件校验失败，旧试玩附件仍可用")
+    gh("release", "edit", tag, "--draft=false", "--latest", "--repo", RELEASE_REPO)
+    current = api(f"releases/{release_id}")
+    if current["draft"] or api("releases/latest")["id"] != release_id:
+        raise RuntimeError("无法确认新版为最新发布，保留旧试玩附件")
+    print(current["html_url"], flush=True)
+
+    # 仅清理本流程发布的旧附件。保留标签和发布记录，其他 Release 不受影响。
+    for old in previous:
+        for asset in sum(api(f"releases/{old['id']}/assets?per_page=100", "--paginate", "--slurp"), []):
+            if asset["name"] in RELEASE_ASSETS:
+                api(f"releases/assets/{asset['id']}", "--method", "DELETE")
 
 
 def main():
     """自动递增构建号，或在本机 8765 端口预览上一次产物。"""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--serve", action="store_true", help="启动本地 Web 预览")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--release", action="store_true", help="构建并发布 GitHub Release")
+    mode.add_argument("--serve", action="store_true", help="启动本地 Web 预览")
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[2]
     build = repo / "build"
@@ -240,7 +327,7 @@ def main():
                 print("http://127.0.0.1:8765/web/", flush=True)
                 server.serve_forever()
         else:
-            build_debug(repo, build)
+            build_debug(repo, build, release_source(repo) if args.release else None)
             print(f"试玩包已更新 {build / 'debug'}")
     except KeyboardInterrupt:
         return 130

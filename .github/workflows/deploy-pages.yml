@@ -1,11 +1,8 @@
 name: Deploy Web playtest
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'build/debug/web/**'
-      - '.github/workflows/deploy-pages.yml'
+  release:
+    types: [published]
   workflow_dispatch:
 
 concurrency:
@@ -14,7 +11,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'playtest-v')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -24,12 +21,20 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v6
-        with:
-          sparse-checkout: build/debug/web
+      - name: Download latest Web playtest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          [[ "$tag" =~ ^playtest-v[0-9]+(\.[0-9]+){3}-[0-9a-f]{12}$ ]]
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern CapyTavern-Web.zip
+          unzip -q CapyTavern-Web.zip
+          test -s web/index.html
+          test -s web/index.pck
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:
-          path: build/debug/web
+          path: web
       - uses: actions/deploy-pages@v4
         id: deployment
