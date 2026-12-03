@@ -119,7 +119,7 @@ def next_build_number(destination):
     return str(int(mac_build) + 1)
 
 
-def build_debug(repo, build, release_commit=None):
+def build_debug(repo, build, release_commit=None, build_number=None):
     """从同一快照导出两端，统一编号批次的运行时和包版本，验证后一起发布。"""
     build.mkdir(exist_ok=True)
     lock_fd = os.open(build, os.O_RDONLY)
@@ -127,8 +127,8 @@ def build_debug(repo, build, release_commit=None):
         # 以构建目录作进程锁，串行发布，同时避免在目录里留下锁文件。
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
         destination = build / "debug"
-        # 锁内从已发布的成对产物取号；失败时旧包仍在，重试继续使用同一个下一号。
-        build_number = next_build_number(destination)
+        # CI 传入同一工作流批次号；本地在锁内从上一批完整的成对产物续号。
+        build_number = build_number or next_build_number(destination)
         with tempfile.TemporaryDirectory(prefix=".debug-", dir=build) as directory:
             staging = Path(directory)
             project = staging / "client"
@@ -330,7 +330,10 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--release", action="store_true", help="构建并发布 GitHub Release")
     mode.add_argument("--serve", action="store_true", help="启动本地 Web 预览")
+    parser.add_argument("--build-number", help="自动构建指定的正整数批次号")
     args = parser.parse_args()
+    if args.build_number is not None and (args.release or args.serve or not re.fullmatch(r"[1-9][0-9]*", args.build_number)):
+        parser.error("--build-number 只用于普通构建，且必须是正整数")
     repo = Path(__file__).resolve().parents[2]
     build = repo / "build"
 
@@ -344,7 +347,7 @@ def main():
                 print("http://127.0.0.1:8765/web/", flush=True)
                 server.serve_forever()
         else:
-            build_debug(repo, build, release_source(repo) if args.release else None)
+            build_debug(repo, build, release_source(repo) if args.release else None, args.build_number)
             print(f"试玩包已更新 {build / 'debug'}")
     except KeyboardInterrupt:
         return 130
