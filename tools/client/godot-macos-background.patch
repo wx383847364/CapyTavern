@@ -1,0 +1,100 @@
+--- a/platform/macos/godot_application.h
++++ b/platform/macos/godot_application.h
+@@ -36,6 +36,8 @@
+ 
+ @class GodotApplicationDelegate;
+ 
++bool capytavern_launch_in_background();
++
+ @interface GodotApplication : NSApplication
+ 
+ extern "C" GodotApplication *GodotApp;
+--- a/platform/macos/godot_application.mm
++++ b/platform/macos/godot_application.mm
+@@ -36,6 +36,17 @@
+ 
+ GodotApplication *GodotApp = nil;
+ 
++// 只读取游戏参数段，普通双击打开继续走 Godot 原来的启动路径。
++bool capytavern_launch_in_background() {
++	static const bool background = [] {
++		NSArray<NSString *> *arguments = [[NSProcessInfo processInfo] arguments];
++		const NSUInteger separator = [arguments indexOfObject:@"--"];
++		const NSUInteger flag = [arguments indexOfObject:@"--capytavern-background"];
++		return separator != NSNotFound && flag != NSNotFound && flag > separator;
++	}();
++	return background;
++}
++
+ @interface GodotApplication ()
+ - (void)forceUnbundledWindowActivationHackStep1;
+ - (void)forceUnbundledWindowActivationHackStep2;
+@@ -57,6 +68,10 @@
+ }
+ 
+ - (void)activateApplication {
++	// 这里只阻止主动激活，也跳过补偿裸进程启动的前台切换。
++	if (capytavern_launch_in_background()) {
++		return;
++	}
+ 	[NSApp activateIgnoringOtherApps:YES];
+ 	NSString *nsappname = [[[NSBundle mainBundle] infoDictionary] objectForKey:@"CFBundleName"];
+ 	const char *bundled_id = getenv("__CFBundleIdentifier");
+--- a/platform/macos/os_macos.mm
++++ b/platform/macos/os_macos.mm
+@@ -356,6 +356,11 @@
+ }
+ 
+ void OS_MacOS::alert(const String &p_alert, const String &p_title) {
++	// 后台验收直接报告启动错误，避免原生模态框抢占桌面。
++	if (capytavern_launch_in_background()) {
++		ERR_PRINT(vformat("%s: %s", p_title, p_alert));
++		return;
++	}
+ 	NSAlert *window = [[NSAlert alloc] init];
+ 	NSString *ns_title = [NSString stringWithUTF8String:p_title.utf8().get_data()];
+ 	NSString *ns_alert = [NSString stringWithUTF8String:p_alert.utf8().get_data()];
+@@ -1202,7 +1207,7 @@
+ 	[GodotApplication sharedApplication];
+ 
+ 	// In case we are unbundled, make us a proper UI application.
+-	[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
++	[NSApp setActivationPolicy:capytavern_launch_in_background() ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
+ 
+ 	// Menu bar setup must go between sharedApplication above and
+ 	// finishLaunching below, in order to properly emulate the behavior
+--- a/platform/macos/display_server_macos.mm
++++ b/platform/macos/display_server_macos.mm
+@@ -1722,7 +1722,7 @@
+ 	popup_open(p_id);
+ 	if ([wd.window_object isMiniaturized]) {
+ 		return;
+-	} else if (wd.no_focus) {
++	} else if (wd.no_focus || capytavern_launch_in_background()) {
+ 		if (wd.transient_parent != DisplayServerEnums::INVALID_WINDOW_ID) {
+ 			WindowData &wd_parent = windows[wd.transient_parent];
+ 			[wd.window_object orderWindow:NSWindowAbove relativeTo:[wd_parent.window_object windowNumber]];
+@@ -2527,7 +2527,7 @@
+ 			if (was_visible || [wd.window_object isVisible]) {
+ 				if ([wd.window_object isMiniaturized]) {
+ 					return;
+-				} else if (wd.no_focus) {
++				} else if (wd.no_focus || capytavern_launch_in_background()) {
+ 					if (wd.transient_parent != DisplayServerEnums::INVALID_WINDOW_ID) {
+ 						WindowData &wd_parent = windows[wd.transient_parent];
+ 						[wd.window_object orderWindow:NSWindowAbove relativeTo:[wd_parent.window_object windowNumber]];
+@@ -2678,8 +2678,12 @@
+ 	ERR_FAIL_COND(!windows.has(p_window));
+ 	const WindowData &wd = windows[p_window];
+ 
+-	[[NSApplication sharedApplication] activateIgnoringOtherApps:YES];
+-	if (wd.no_focus || wd.is_popup) {
++	// 游戏仍可显示和渲染窗口，后台验收期间忽略引擎主动置前。
++	const bool background = capytavern_launch_in_background();
++	if (!background) {
++		[[NSApplication sharedApplication] activateIgnoringOtherApps:YES];
++	}
++	if (wd.no_focus || wd.is_popup || background) {
+ 		if (wd.transient_parent != DisplayServerEnums::INVALID_WINDOW_ID) {
+ 			WindowData &wd_parent = windows[wd.transient_parent];
+ 			[wd.window_object orderWindow:NSWindowAbove relativeTo:[wd_parent.window_object windowNumber]];

@@ -18,6 +18,8 @@ import sys
 import tempfile
 from urllib.parse import urlsplit
 
+from macos_template import GODOT_TAG, build_macos_template
+
 
 class PreviewHandler(SimpleHTTPRequestHandler):
     """从固定的 Web 路径提供试玩资源，每次请求读取当前导出。"""
@@ -151,6 +153,21 @@ def build_debug(repo, build, release_commit=None):
             web = candidate / "web"
             web.mkdir(parents=True)
 
+            # 后台验收模式从编译后的 Mac 引擎启动，正常打开玩法及 Web 继续采用同一工程。
+            version = GODOT_TAG.replace("-stable", ".stable")
+            official = Path.home() / "Library/Application Support/Godot/export_templates" / version / "macos.zip"
+            if not official.is_file():
+                raise RuntimeError(f"缺少 Godot 官方模板 {official}")
+            mac_template = build_macos_template(official)
+            presets = project / "export_presets.cfg"
+            text = presets.read_text(encoding="utf-8")
+            text, changed = re.subn(r"(?m)^(\[preset\.0\.options\]\n)",
+                                    lambda match: match[1] + f"custom_template/release={json.dumps(str(mac_template), ensure_ascii=False)}\n",
+                                    text, count=1)
+            if changed != 1:
+                raise RuntimeError("找不到 macOS 试玩导出配置")
+            presets.write_text(text, encoding="utf-8")
+
             print("导入 Godot 工程", flush=True)
             run_godot(project, "--import")
             app = candidate / "CapyTavern.app"
@@ -233,7 +250,7 @@ def build_debug(repo, build, release_commit=None):
         os.close(lock_fd)
 
 
-RELEASE_REPO = "wx383847364/CapyTavern"
+RELEASE_REPO = "wx383847364/CapyTavernClient"
 RELEASE_ASSETS = ("CapyTavern-macOS.zip", "CapyTavern-Web.zip")
 RELEASE_TAG = re.compile(r"playtest-v[0-9]+(?:\.[0-9]+){3}-[0-9a-f]{12}")
 
