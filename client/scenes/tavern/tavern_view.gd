@@ -2,6 +2,7 @@ extends Node2D
 ## 酒馆按布局分层，队长用显示帧的脚点与物件接地点或接地折线比较。
 
 const CharacterSpine := preload("res://scripts/character_spine.gd")
+const MoveMarker := preload("res://scenes/ui/move_marker.gd")
 const TavernLayout := preload("res://scripts/data/tavern_layout.gd")
 const OBJECT_NAMES := {"recruit": "招募伙伴", "prepare": "队伍整备", "sortie": "出征准备"}
 const REASON_TEXT := {
@@ -25,6 +26,7 @@ var _snapshot: Dictionary = {}
 var _toast: String = ""
 var _members: int = 0
 var _ground: Node2D
+var _move_marker := MoveMarker.new()
 var _captain_spine: Node2D
 var _captain_class := ""
 var _captain_animation := ""
@@ -200,12 +202,17 @@ func _update_captain_spine(class_id: String, walking: bool, delta: float) -> voi
 	_captain_spine.call("update_skeleton", delta * rate)
 
 
-## 地板、路径和角色后方的物件依序画在地面画布。
+## 只为已接受的右键走位播放浅绿落点动画。
+func show_move_marker(pos: Vector2) -> void:
+	_move_marker.play(pos)
+
+
+## 地板、落点动效和角色后方的物件依序画在地面画布。
 func _draw_ground() -> void:
 	for layer in _background:
 		_ground.draw_texture(layer["texture"], layer["position"])
 	if bool(_snapshot.get("has_captain", false)):
-		_draw_captain_path(_snapshot["pos"])
+		_move_marker.draw(_ground, Time.get_ticks_msec())
 	for item in _behind_captain:
 		_ground.draw_texture(item["texture"], (item["rect"] as Rect2).position)
 
@@ -267,20 +274,6 @@ func _covers_captain(center: Vector2) -> bool:
 			if not _foreground_at(Vector2(x, y)):
 				return false
 	return true
-
-
-## 路径与落点沿用脚下地面坐标，先于本体和物件绘制。
-func _draw_captain_path(feet: Vector2) -> void:
-	if not bool(_snapshot.get("moving", false)):
-		return
-	var destination: Vector2 = _snapshot["destination"]
-	var path: Array = _snapshot["path"]
-	var last := feet
-	for index in range(int(_snapshot["path_index"]), path.size()):
-		_ground.draw_line(last, path[index], Color(1, 1, 1, 0.35), 2.0)
-		last = path[index]
-	_ground.draw_arc(destination, 14.0, 0.0, TAU, 24, Color(1, 0.9, 0.4, 0.9), 3.0)
-	_ground.draw_circle(destination, 3.0, Color(1, 0.9, 0.4, 0.9))
 
 
 ## 灰盒圆形的下缘落在脚点，绘制和可见本体点击使用同一圆心。

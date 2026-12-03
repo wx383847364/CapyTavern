@@ -506,7 +506,7 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
-## 只分发界面外的交互左键与走位右键。
+## 只分发场景内的交互左键和走位右键；右键命令通过后通知视图显示落点。
 func _unhandled_input(event: InputEvent) -> void:
 	if sim == null or (_role_debug != null and _role_debug.blocks_game_input(event)):
 		return
@@ -524,10 +524,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		_on_left_click(_event_pos(event))
 	elif event.is_action_pressed("click_secondary"):
 		var result := controller.on_right_click(_event_pos(event))
-		if result["ok"] and _motion != null:
-			var from := _motion.move_origin()
-			var to := sim.preview_ground_move(from, TICK)
-			_motion.predict_move(from, to, sim.destination, TICK, sim.path_revision)
+		if result["ok"]:
+			_view.call("show_move_marker", sim.destination)
+			if _motion != null:
+				var from := _motion.move_origin()
+				var to := sim.preview_ground_move(from, TICK)
+				_motion.predict_move(from, to, sim.destination, TICK, sim.path_revision)
 		_show_result(result)
 
 
@@ -600,9 +602,6 @@ func _refresh_view(delta: float = 0.0) -> void:
 			var prediction := _motion.prediction
 			var current: bool = _can_move_direction() and sim.path_revision == prediction.sequence
 			_display_pos = _motion.move_position(_accumulator, current and not sim.path.is_empty())
-			# 一步内抵达仍画一次落点反馈；此时动画由本步实际位移决定。
-			if current and sim.path.is_empty() and sim.captain_pos == prediction.goal and Engine.get_frames_drawn() == prediction.frame:
-				snapshot["moving"] = true
 			if not _motion.prediction.is_empty():
 				var offset: Vector2 = prediction.to - prediction.from
 				if not offset.is_zero_approx():

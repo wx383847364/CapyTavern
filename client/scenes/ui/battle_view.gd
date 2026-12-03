@@ -45,7 +45,6 @@ const SETTINGS_OPTIONS := ["names", "release_cast", "tab_health", "teammate_heal
 const HIT_FLASH_MS := 100
 const CRITICAL_RING_MS := 150
 const COMBAT_NUMBER_MS := 720
-const MOVE_MARKER_MS := 460
 
 const REASON_TEXT := {
 	"no_target": "没有目标",
@@ -83,6 +82,7 @@ const RESULT_REASON := {
 	"retreated": "已撤离本场战斗",
 }
 
+const MoveMarker := preload("res://scenes/ui/move_marker.gd")
 const BattleSpineActor := preload("res://scenes/ui/battle_spine_actor.gd")
 const BalanceLoader := preload("res://scripts/data/balance_loader.gd")
 
@@ -105,9 +105,7 @@ var _controlled: Dictionary = {}
 var _enemy_hits: Dictionary = {}
 var _combat_numbers: Array[Dictionary] = []
 var _projectile_impacts: Array[Dictionary] = []
-var _move_marker_pos := Vector2.ZERO
-var _move_marker_started := -MOVE_MARKER_MS
-var _move_marker_color := Color.WHITE
+var _move_marker := MoveMarker.new()
 var _selected_slot: int = -1
 var _back_text: String = "返回（Enter）"
 var _notice: String = ""
@@ -146,7 +144,7 @@ func render(snapshot: Dictionary, selected_slot: int, toast: String, _log_path: 
 		return ay < by if ay != by else int(a["id"]) < int(b["id"]))
 	if _snap["paused"] or _snap["finished"]:
 		clear_enemy_hits(true)
-		_move_marker_started = -MOVE_MARKER_MS
+		_move_marker.clear()
 	else:
 		var now := Time.get_ticks_msec()
 		while not _combat_numbers.is_empty() and now - int(_combat_numbers[0]["started"]) >= COMBAT_NUMBER_MS:
@@ -415,7 +413,7 @@ func _draw_ground() -> void:
 	_ground.draw_texture(MINE_BACKDROP, Vector2.ZERO)
 	_draw_telegraphs(_ground, _snap["units"], false)
 	_draw_aim()
-	_draw_move_marker(Time.get_ticks_msec())
+	_move_marker.draw(_ground, Time.get_ticks_msec())
 	if not _controlled.is_empty() and _controlled["alive"]:
 		_draw_legacy_target(_controlled, _by_id)
 		if not _snap["finished"]:
@@ -549,50 +547,9 @@ func _draw_telegraphs(canvas: Node2D, units: Array, outline_only: bool) -> void:
 			canvas.draw_circle(center, radius * progress, Color(0.9, 0.2, 0.2, 0.25))
 
 
-## 一次有效的点地指令播放一次标记；再次点击同一落点也重新播放。
+## 战斗场景只在实际执行点地指令后通知视图播放。
 func show_move_marker(pos: Vector2, attack_move: bool) -> void:
-	_move_marker_pos = pos
-	_move_marker_color = Color("ff625c") if attack_move else Color("a8f778")
-	_move_marker_started = Time.get_ticks_msec()
-
-
-## 圆环按地面透视压低，只在近侧加接触阴影和短高光；三枚箭头随环收拢并淡出。
-func _draw_move_marker(now: int) -> void:
-	var progress := float(now - _move_marker_started) / MOVE_MARKER_MS
-	if progress >= 1.0:
-		return
-	var contraction := 1.0 - pow(1.0 - progress, 3.0)
-	var radius := lerpf(31.0, 18.0, contraction)
-	var opacity := 1.0 - smoothstep(0.32, 1.0, progress)
-	var ink := Color(_move_marker_color, opacity)
-	var edge := Color(0.12, 0.09, 0.05, opacity * 0.82)
-	var perspective := Vector2(1.0, 0.50)
-	var ring := PackedVector2Array()
-	var front_shadow := PackedVector2Array()
-	var front_highlight := PackedVector2Array()
-	for step in range(33):
-		var angle := TAU * float(step) / 32.0
-		var point := _move_marker_pos + Vector2.from_angle(angle) * radius * perspective
-		ring.append(point)
-		# 屏幕下半圈是近侧，阴影沿同一条地面弧线贴在环下方。
-		if step >= 2 and step <= 14:
-			front_shadow.append(point + Vector2(0.0, 1.8))
-		if step >= 3 and step <= 11:
-			front_highlight.append(point - Vector2(0.0, 0.6))
-	_ground.draw_polyline(front_shadow, Color(0.13, 0.09, 0.05, opacity * 0.34), 2.8, true)
-	_ground.draw_polyline(ring, edge, 4.0, true)
-	_ground.draw_polyline(ring, ink, 1.6, true)
-	_ground.draw_polyline(front_highlight, Color(Color("fff0de"), opacity * 0.60), 1.0, true)
-	for index in range(3):
-		var outward := Vector2.from_angle(-PI / 2.0 + index * TAU / 3.0)
-		var side := outward.orthogonal() * 4.5
-		var tail := outward * (radius * 0.77)
-		var arrow := PackedVector2Array()
-		for point: Vector2 in [tail + side, tail - outward * 3.0, tail - side, tail - outward * 9.0]:
-			arrow.append(_move_marker_pos + point * perspective)
-		_ground.draw_colored_polygon(arrow, ink)
-		arrow.append(arrow[0])
-		_ground.draw_polyline(arrow, edge, 1.3, true)
+	_move_marker.play(pos, attack_move)
 
 
 ## 旧式演示战斗保留有颜色的目标环与连线。
