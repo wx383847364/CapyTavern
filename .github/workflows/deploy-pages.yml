@@ -28,8 +28,13 @@ jobs:
           set -euo pipefail
           tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
           [[ "$tag" =~ ^playtest-v[0-9]+(\.[0-9]+){3}-[0-9a-f]{12}$ ]]
-          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern CapyTavern-Web.zip
-          unzip -q CapyTavern-Web.zip
+          asset=CapyTavernClient-Web.zip
+          # 更名后的首次发布前，手动部署仍可使用上一版附件。
+          if ! gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$asset"; then
+            asset=CapyTavern-Web.zip
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$asset"
+          fi
+          unzip -q "$asset"
           test -s web/index.html
           test -s web/index.pck
       - uses: actions/configure-pages@v5

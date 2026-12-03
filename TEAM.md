@@ -1,6 +1,6 @@
-# CapyTavern 团队规则（TEAM.md）
+# CapyTavernClient 团队规则（TEAM.md）
 
-> 位置：`/Users/bruce/work/CapyTavern/TEAM.md`。只在冲突或需要细节时查，**不要求开工通读**。
+> 位置：`/Users/bruce/work/CapyTavernClient/TEAM.md`。只在冲突或需要细节时查，**不要求开工通读**。
 > 版本：2026-11-04 制作人确认。
 > 项目状态：P0 工程已交。git 单仓；客户端 Godot 4.7.2.stable；2D 美术，角色用 Spine；暂无服务端，先本地 Mock。
 
@@ -51,7 +51,7 @@
 
 ## 4. 写锁
 
-- 台账：`/Users/bruce/work/CapyTavern/locks.md`（非 git，运行态）。一锁一行：`谁 | 改哪 | 起 | 止`。
+- 台账：`/Users/bruce/work/CapyTavernClient/locks.md`（非 git，运行态）。一锁一行：`谁 | 改哪 | 起 | 止`。
 - 同一目录同一时刻只允许一个写者；任务单必须给文件级白名单。
 - 交接核对 `git status` 与 `git diff`，保留对方原有改动。
 - 超时未放锁，制作人强制释放并补记。

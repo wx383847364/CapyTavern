@@ -30,7 +30,7 @@ func _ready() -> void:
 	get_tree().root.title = "%s v%s" % [project_name, version]
 	TavernEvents.diagnostic("application_started", {"engine": Engine.get_version_info().string, "scene": scene_file_path, "display": DisplayServer.get_name(), "user_dir": OS.get_user_data_dir(), "args": Array(OS.get_cmdline_user_args())})
 	TavernEvents.observe_window(get_tree().root)
-	print("CapyTavern P2 ready, godot ", Engine.get_version_info().string, " | ", get_tree().root.title)
+	print(project_name, " P2 ready, godot ", Engine.get_version_info().string, " | ", get_tree().root.title)
 	# 单档命令行模式：--do=命令，见 save_cli.gd。跑完直接退出，不进界面。
 	if SaveCli.wanted(OS.get_cmdline_user_args()):
 		var code: int = SaveCli.run(OS.get_cmdline_user_args())

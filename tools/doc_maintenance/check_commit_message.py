@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""校验 CapyTavern 提交标题是否符合 [TMMSSSSS] 类型：摘要。"""
+"""校验 CapyTavernClient 提交标题是否符合 [TMMSSSSS] 类型：摘要。"""
 
 import argparse
 import re
@@ -108,7 +108,7 @@ def read_message(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="校验 CapyTavern 提交标题")
+    parser = argparse.ArgumentParser(description="校验 CapyTavernClient 提交标题")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--message-file", help="提交信息文件，例如 .git/COMMIT_EDITMSG")
     group.add_argument("--message", help="直接传入提交信息，便于手工测试")

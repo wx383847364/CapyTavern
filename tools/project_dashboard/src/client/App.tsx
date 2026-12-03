@@ -69,7 +69,7 @@ export function App() {
         <div className="brand">
           <span className="brand-mark">CT</span>
           <div>
-            <b>CAPYTAVERN</b>
+            <b>CAPYTAVERNCLIENT</b>
             <small>卡皮酒馆 · 项目控制台</small>
           </div>
         </div>

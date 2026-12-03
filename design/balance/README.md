@@ -47,7 +47,7 @@
 
 ```bash
 python3 tools/export_tables.py --check
-python3 tools/export_tables.py --project-root /Users/bruce/work/CapyTavern --apply
+python3 tools/export_tables.py --project-root /Users/bruce/work/CapyTavernClient --apply
 ```
 
 默认预检表头、主键、类型及引用，并报告差异。审阅后加 `--apply`，将同一份数据的 Godot Variant 二进制与核对 JSON 写到主仓 `design/balance/`，并同步 JSON 至 `client/data/balance/`。预检通过才更新正式产物。角色调参回填识别新旧表头。
@@ -104,7 +104,7 @@ godot --headless --path client --script res://scripts/tests/balance_sweep.gd -- 
 godot --headless --path client --script res://scripts/tests/balance_sweep.gd -- --seeds=40 --only=4auto --sets=warrior,rogue,mage,priest
 ```
 
-种子范围：从 1 起连续 N 个（`--seeds=40` 即 1～40）。导出包可用 `CapyTavern --headless -- --battle=N --autoplay --fast --seed=1..40` 对应复核；1 人是 `--battle=1`，2、3 人要加 `--classes=warrior,,,priest`、`--classes=warrior,mage,,priest`。
+种子范围：从 1 起连续 N 个（`--seeds=40` 即 1～40）。导出包可用 `CapyTavernClient --headless -- --battle=N --autoplay --fast --seed=1..40` 对应复核；1 人是 `--battle=1`，2、3 人要加 `--classes=warrior,,,priest`、`--classes=warrior,mage,,priest`。
 
 **v0.2 实测**（`--seeds=40`）：
 

@@ -97,7 +97,10 @@ def next_build_number(destination):
     if not destination.exists():
         return "1"
 
-    plist_path = destination / "CapyTavern.app/Contents/Info.plist"
+    plist_path = destination / "CapyTavernClient.app/Contents/Info.plist"
+    # 更名前的本地构建仍可用于续号，双端校验通过后才替换整批产物。
+    if not plist_path.is_file():
+        plist_path = destination / "CapyTavern.app/Contents/Info.plist"
     web_path = destination / "web/index.html"
     if not plist_path.is_file() or not web_path.is_file():
         raise RuntimeError("上一次试玩产物不完整，请恢复同批 Mac 和 Web 产物后重新构建")
@@ -170,7 +173,7 @@ def build_debug(repo, build, release_commit=None, build_number=None):
 
             print("导入 Godot 工程", flush=True)
             run_godot(project, "--import")
-            app = candidate / "CapyTavern.app"
+            app = candidate / "CapyTavernClient.app"
             print("导出 Mac App 和 Web", flush=True)
             run_godot(project, "--export-release", "macOS", str(app))
             run_godot(project, "--export-release", "Web", str(web / "index.html"))
@@ -251,7 +254,7 @@ def build_debug(repo, build, release_commit=None, build_number=None):
 
 
 RELEASE_REPO = "wx383847364/CapyTavernClient"
-RELEASE_ASSETS = ("CapyTavern-macOS.zip", "CapyTavern-Web.zip")
+RELEASE_ASSETS = ("CapyTavernClient-macOS.zip", "CapyTavernClient-Web.zip")
 RELEASE_TAG = re.compile(r"playtest-v[0-9]+(?:\.[0-9]+){3}-[0-9a-f]{12}")
 
 
@@ -289,7 +292,7 @@ def publish_release(destination, staging, commit, version):
     if any(item.get("immutable") for item in previous):
         raise RuntimeError("旧试玩 Release 已设为不可变，无法轮换附件")
     mac, web = [staging / name for name in RELEASE_ASSETS]
-    subprocess.run(["ditto", "-c", "-k", "--keepParent", str(destination / "CapyTavern.app"), str(mac)], check=True)
+    subprocess.run(["ditto", "-c", "-k", "--keepParent", str(destination / "CapyTavernClient.app"), str(mac)], check=True)
     shutil.make_archive(str(web.with_suffix("")), "zip", destination, "web")
     expected = {}
     for path in (mac, web):
@@ -301,7 +304,7 @@ def publish_release(destination, staging, commit, version):
 
     tag = f"playtest-v{version}-{commit[:12]}"
     gh("release", "create", tag, "--draft", "--target", commit, "--title",
-       f"CapyTavern 试玩 v{version}", "--notes",
+       f"CapyTavernClient 试玩 v{version}", "--notes",
        f"源码提交 {commit}。Web 解压后运行 python3 -m http.server 8765，再访问 /web/。",
        "--repo", RELEASE_REPO)
     gh("release", "upload", tag, str(mac), str(web), "--repo", RELEASE_REPO)
@@ -320,7 +323,7 @@ def publish_release(destination, staging, commit, version):
     # 仅清理本流程发布的旧附件。保留标签和发布记录，其他 Release 不受影响。
     for old in previous:
         for asset in sum(api(f"releases/{old['id']}/assets?per_page=100", "--paginate", "--slurp"), []):
-            if asset["name"] in RELEASE_ASSETS:
+            if asset["name"] in (*RELEASE_ASSETS, "CapyTavern-macOS.zip", "CapyTavern-Web.zip"):
                 api(f"releases/assets/{asset['id']}", "--method", "DELETE")
 
 

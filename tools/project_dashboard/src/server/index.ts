@@ -28,7 +28,7 @@ if (process.env.NODE_ENV === "production") {
 }
 
 server.listen(port, host, /* 响应当前操作并更新对应数据或页面选择。 */ () => {
-  process.stdout.write(`CapyTavern 项目控制台：http://${host}:${port}\n`);
+  process.stdout.write(`CapyTavernClient 项目控制台：http://${host}:${port}\n`);
 });
 server.on("error", /* 响应当前操作并更新对应数据或页面选择。 */ error => {
   process.stderr.write(`控制台启动失败：${(error as Error).message}\n`);

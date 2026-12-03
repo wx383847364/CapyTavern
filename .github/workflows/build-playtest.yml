@@ -106,11 +106,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/playtest"
-          ditto -c -k --keepParent build/debug/CapyTavern.app "$RUNNER_TEMP/playtest/CapyTavern-macOS.zip"
-          ditto -c -k --keepParent build/debug/web "$RUNNER_TEMP/playtest/CapyTavern-Web.zip"
+          ditto -c -k --keepParent build/debug/CapyTavernClient.app "$RUNNER_TEMP/playtest/CapyTavernClient-macOS.zip"
+          ditto -c -k --keepParent build/debug/web "$RUNNER_TEMP/playtest/CapyTavernClient-Web.zip"
           cd "$RUNNER_TEMP/playtest"
           printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
-          shasum -a 256 CapyTavern-macOS.zip CapyTavern-Web.zip > SHA256SUMS
+          shasum -a 256 CapyTavernClient-macOS.zip CapyTavernClient-Web.zip > SHA256SUMS
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

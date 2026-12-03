@@ -21,7 +21,7 @@ MODULES = {
 }
 
 TITLE_RE = re.compile(r"^\[(\d{8})\]")
-PEER_REPOSITORIES = {"CapyTavern": "CapyTavernRes", "CapyTavernRes": "CapyTavern"}
+PEER_REPOSITORIES = {"CapyTavernClient": "CapyTavernRes", "CapyTavernRes": "CapyTavernClient"}
 
 
 # 解析目标工作树的 Git 根目录，避免把同级空目录误识别成另一个仓库。
@@ -50,7 +50,7 @@ def shared_subjects(root):
     if peer_name is None:
         # 工作树改名后无法确认配对仓，继续取号会漏掉另一仓已用的编号。
         raise ValueError(
-            f"工作树目录名 {root.name} 不符。请从同级的 CapyTavern 或 CapyTavernRes 工作树取号。"
+            f"工作树目录名 {root.name} 不符。请从同级的 CapyTavernClient 或 CapyTavernRes 工作树取号。"
         )
 
     peer = root.with_name(peer_name)

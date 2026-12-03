@@ -1,6 +1,6 @@
 # Git 提交与确认规则
 
-本页是主仓 `CapyTavern` 与素材仓 `CapyTavernRes` 的共同提交规则。两仓使用同一份模块表、类型词表和流水号。第 8 节的 `origin` 地址及第 9 节的 `pre-commit` 约束适用于主仓。
+本页是主仓 `CapyTavernClient` 与素材仓 `CapyTavernRes` 的共同提交规则。两仓使用同一份模块表、类型词表和流水号。第 8 节的 `origin` 地址及第 9 节的 `pre-commit` 约束适用于主仓。
 
 参考：GatebreakerArena `Client/doc/长期主文档/协作与执行/Git 提交建议与确认规则.md`。差异见文末。
 
@@ -63,13 +63,13 @@
 
 ## 4. 取号
 
-将两仓放在同一父目录下，目录名分别为 `CapyTavern` 和 `CapyTavernRes`。提交前在目标仓库根目录运行主仓的取号脚本：
+将两仓放在同一父目录下，目录名分别为 `CapyTavernClient` 和 `CapyTavernRes`。提交前在目标仓库根目录运行主仓的取号脚本：
 
 ```bash
 # 主仓
 python3 tools/doc_maintenance/next_commit_id.py --module 230
 # 素材仓
-python3 ../CapyTavern/tools/doc_maintenance/next_commit_id.py --module 280
+python3 ../CapyTavernClient/tools/doc_maintenance/next_commit_id.py --module 280
 ```
 
 规则：
@@ -152,7 +152,7 @@ git diff --stat
 - 本项目统一使用 SSH，`origin` 必须是：
 
 ```text
-git@github.com:wx383847364/CapyTavern.git
+git@github.com:wx383847364/CapyTavernClient.git
 ```
 
 - 检查：
@@ -165,7 +165,7 @@ ssh -T git@github.com
 - 如果 remote 还是 `https://github.com/...`，先切回 SSH 再 `fetch` / `pull` / `push`：
 
 ```bash
-git remote set-url origin git@github.com:wx383847364/CapyTavern.git
+git remote set-url origin git@github.com:wx383847364/CapyTavernClient.git
 ```
 
 - 不使用 HTTPS 用户名、密码、Token 或系统 keychain 里的 HTTPS 凭据。
@@ -208,5 +208,5 @@ git config --local core.hooksPath .githooks
 
 - 不做 post-commit 自动改号或 amend 登记；按 `git log` 取号，少一层自动改写历史的 hook。
 - merge commit 不强制固定正文条目，统一套用 `[TMMSSSSS] 合并：摘要`。
-- 模块表按 CapyTavern 的目录扩展了 `270` / `280` / `290`，不是直接照搬。
-- 提交确认比参考文档更严：CapyTavern 默认只 prepare，human 明确说「提交」才 commit。
+- 模块表按 CapyTavernClient 的目录扩展了 `270` / `280` / `290`，不是直接照搬。
+- 提交确认比参考文档更严：CapyTavernClient 默认只 prepare，human 明确说「提交」才 commit。
