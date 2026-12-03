@@ -62,12 +62,17 @@ func _file_text() -> String:
 	return FileAccess.get_file_as_string(_save) if FileAccess.file_exists(_save) else ""
 
 
-## 将已经处于视口中的控件或场景坐标交给原输入分发，覆盖当前窗口缩放。
-func _mouse(button: int, pos: Vector2) -> void:
+## 通过真实视口分发一次指针移动，走查可以在同一次输入返回后立即检查提示。
+func _move_pointer(pos: Vector2) -> void:
 	var motion := InputEventMouseMotion.new()
 	motion.position = pos
 	motion.global_position = pos
 	root.push_input(motion, true)
+
+
+## 将视口内的点击交给原输入分发，覆盖当前窗口缩放。
+func _mouse(button: int, pos: Vector2) -> void:
+	_move_pointer(pos)
 	for down: bool in [true, false]:
 		var event := InputEventMouseButton.new()
 		event.button_index = button
@@ -99,6 +104,13 @@ func _click(node_name: String) -> bool:
 func _has(node_name: String) -> bool:
 	var node := _node(node_name)
 	return node != null and node.is_visible_in_tree()
+
+
+## 只读当前实际可见的装备提示，隐藏时返回空字符串。
+func _visible_item_tip() -> String:
+	if not _has("equipment_tip"):
+		return ""
+	return "%s\n%s" % [(_node("equipment_tip_title") as Label).text, (_node("equipment_tip_details") as Label).text]
 
 
 func _disabled(node_name: String) -> bool:
@@ -196,16 +208,47 @@ func _run() -> void:
 	_check_bag("领奖后包中是战士肩甲奖励", ["warrior_shoulder_set"])
 	_check_bag_geometry()
 	var reward_cell := _node("bag_cell_00") as Button
-	_check("装备格仅有图标，悬停提示显示名称、职业和来源",
+	# 连续输入之间不等帧和计时器，覆盖指针瞬间划过装备格和空格的情况。
+	_move_pointer(reward_cell.get_global_rect().get_center())
+	var reward_tip := _visible_item_tip()
+	_check("进入背包装备格立刻显示名称、部位、来源和套装效果",
 		reward_cell.text.is_empty() and reward_cell.icon != null
-		and reward_cell.tooltip_text == "%s · 战士 · 战利品" % service.table.item("warrior_shoulder_set")["name"])
+		and reward_tip.begins_with("%s\n战士 · 肩膀 · 战利品\n壁垒套装（2 件套）\n" % service.table.item("warrior_shoulder_set")["name"])
+		and reward_tip.contains("挑衅守势"))
+	await process_frame
+	var first_tip_height := _node("equipment_tip").size.y
+	_check("首次出现的多行提示高度贴合内容", first_tip_height > 100 and first_tip_height < 175)
+	_move_pointer(_node("bag_cell_01").get_global_rect().get_center())
+	_check("划入背包空格立即清除旧装备提示", _visible_item_tip().is_empty())
+	var helmet_center := _node("equip_slot_helmet").get_global_rect().get_center()
+	var chest_center := _node("equip_slot_chest").get_global_rect().get_center()
+	_move_pointer(helmet_center)
+	var helmet_tip := _visible_item_tip()
+	_move_pointer(helmet_center + Vector2(4, 0))
+	var continued_tip := _visible_item_tip()
+	_move_pointer(chest_center)
+	var chest_tip := _visible_item_tip()
+	_move_pointer(Vector2(50, 600))
+	_check("连续划过角色装备槽时即时切换，格内移动保留，划出立即关闭",
+		helmet_tip.begins_with("铁皮盔\n") and continued_tip == helmet_tip
+		and chest_tip.begins_with("厚皮胸甲\n") and _visible_item_tip().is_empty())
+	_move_pointer(helmet_center)
+	await process_frame
+	_check("换到少行物品后提示框随内容即时收紧", _node("equipment_tip").size.y < first_tip_height)
+	_move_pointer(Vector2(50, 600))
 	await _shot("Bag01_claimed")
 	_check("背包打开时键盘焦点落在有物格", reward_cell.has_focus())
 	await _ui_key("ui_accept")
 	_check("键盘从物品格打开比较，默认聚焦取消", _has("preview_text") and _node("equip_cancel").has_focus())
 	await _esc()
 	await _click("equip_slot_shoulder")
-	_check("肩膀栏有一件可替换的装备", _has("candidate_warrior_shoulder_set"))
+	var candidate := _node("candidate_warrior_shoulder_set") as Button
+	if candidate != null:
+		_move_pointer(candidate.get_global_rect().get_center())
+	_check("角色肩膀只显示部位和图标，候选以图标显示并复用背包提示",
+		(_node("equip_label_shoulder") as Label).text == "肩膀"
+		and candidate != null and candidate.is_visible_in_tree() and candidate.text.is_empty()
+		and candidate.icon != null and _visible_item_tip() == reward_tip)
 	var equips_before: String = JSON.stringify(service.state["equips"])
 	await _click("candidate_warrior_shoulder_set")
 	_check("对比预览不改穿戴", JSON.stringify(service.state["equips"]) == equips_before and _has("preview_text"))
@@ -218,8 +261,20 @@ func _run() -> void:
 	_check("点「装备」后：肩膀换成奖励件，存档一致", service.state["equips"]["warrior"]["shoulder"] == "warrior_shoulder_set" and _file_text().contains("warrior_shoulder_set"))
 	_check_bag("换装交付同次刷新：奖励移出、原肩甲回包", ["warrior_shoulder"])
 	var equipped_slot := _node("equip_slot_shoulder") as Button
-	_check("角色槽同步显示已穿奖励", equipped_slot.tooltip_text.ends_with(String(service.table.item("warrior_shoulder_set")["name"])))
+	_move_pointer(equipped_slot.get_global_rect().get_center())
+	_check("角色槽的悬停提示同步更新为已穿奖励",
+		_visible_item_tip() == reward_tip)
 	await _shot("Bag02_equipped")
+	var tip := _node("equipment_tip")
+	var tip_rect := tip.get_global_rect()
+	var slot_rect := equipped_slot.get_global_rect()
+	var bag := _node("inventory_window")
+	_check("多行提示紧贴装备槽右侧，并覆盖相邻背包窗口",
+		tip_rect.size.y > 100 and tip_rect.position.is_equal_approx(Vector2(slot_rect.end.x + 12, slot_rect.position.y))
+		and tip_rect.intersects(bag.get_global_rect()) and tip.get_canvas_layer_node().layer > bag.get_canvas_layer_node().layer)
+	_move_pointer(reward_cell.get_global_rect().get_center())
+	_check("指针经过提示覆盖的背包格时，仍可直接切换到该装备提示",
+		tip_rect.has_point(reward_cell.get_global_rect().get_center()) and _visible_item_tip().begins_with("铁皮护肩\n"))
 	await _click("bag_close")
 	await _click("equip_slot_boots")
 	_check("鞋子还没拿到：提示暂无其他可用装备", _has("no_candidates"))

@@ -11,6 +11,10 @@ const ROLE_SIZE := Vector2(695, 676)
 const BAG_SIZE := Vector2(454, 550)
 const COMPARE_SIZE := Vector2(432, 308)
 const COMPARE_MARGIN := 24.0
+const ITEM_TIP_MARGIN := 12
+const ITEM_TIP_GAP := 12
+const ITEM_TIP_WIDTH := 240
+const ITEM_TIP_LAYER := 30
 const LEFT_SLOTS := ["helmet", "chest", "weapon", "legs"]
 const RIGHT_SLOTS := ["shoulder", "boots", "ring", "amulet"]
 const DIM := Color("c9b8a2")
@@ -51,7 +55,7 @@ var _role_options: Control
 var _role_slots: Dictionary = {}
 var _portrait: TextureRect
 var _portrait_name: Label
-var _candidate_box: VBoxContainer
+var _candidate_box: HBoxContainer
 var _role_footer: Button
 var _empty_role: Button
 var _team_key: Array = []
@@ -75,9 +79,13 @@ var _compare_scroll: ScrollContainer
 var _compare_title: Label
 var _compare_items: Label
 var _compare_text: Label
+var _item_tip: PanelContainer
+var _item_tip_title: Label
+var _item_tip_details: Label
+var _item_tip_source: Button
 
 
-## 使用共享字体主题，首次需要整备时才读取图集；角色立绘在首次建角色窗时读取。
+## 沿用酒馆字体与图集，整备窗口共用一个即时装备提示框。
 func setup(value: TavernRoster, shared_theme: Theme, action: Callable, formal_text: Callable) -> void:
 	roster = value
 	theme = shared_theme
@@ -109,6 +117,7 @@ func setup(value: TavernRoster, shared_theme: Theme, action: Callable, formal_te
 		style.set_content_margin_all(4)
 		style.set_corner_radius_all(4)
 		_styles[key] = style
+	_build_item_tip()
 
 
 ## 图集切片复用原纹理，并裁掉线性采样可能读到的相邻区域。
@@ -206,10 +215,11 @@ func _cancel_drag() -> bool:
 	return true
 
 
-## 保存事件才弄脏背包数据，角色详情按相关状态更新，开包时允许直接键盘操作。
+## 持有、穿戴或出征配置变化后刷新背包；套装提示会随阵容和专精更新。
 func refresh(data_changed: bool) -> void:
 	if data_changed:
-		var key: Array = [roster.service.state["ownedItems"], roster.service.state["equips"]]
+		var state := roster.service.state
+		var key: Array = [state["ownedItems"], state["equips"], state["slots"], roster.service.mage_spec()]
 		if _bag_key != key:
 			_bag_key = key.duplicate(true)
 			_bag_needs_data = true
@@ -222,7 +232,7 @@ func refresh(data_changed: bool) -> void:
 			_focus_bag()
 
 
-## 根据逻辑视口摆放双窗。比较优先放在窗外，空间不足时叠在当前窗上。
+## 根据逻辑视口摆放双窗和当前提示；比较优先放在窗外，空间不足时叠在当前窗上。
 func _layout() -> void:
 	var area := size
 	var paired := _windows.size() == 2
@@ -232,6 +242,7 @@ func _layout() -> void:
 	if _bag != null:
 		_bag.visible = _windows.has("bag")
 		_bag.position = Vector2(_role.position.x + ROLE_SIZE.x + 15 if paired else (area.x - BAG_SIZE.x) * 0.5, (area.y - BAG_SIZE.y) * 0.5)
+	_position_item_tip()
 	if _compare == null or not _compare.visible:
 		return
 	var anchor := _bag if _windows.has("bag") else _role
@@ -275,7 +286,7 @@ func _label(parent: Node, rect: Rect2, value: String, font_size: int = 18, color
 	return label
 
 
-## 按钮共享样式，候选和详情行允许由容器安排尺寸。
+## 装备图标按钮用指针进出信号驱动提示，节点隐藏或移除时同步收起。
 func _button(parent: Node, rect: Rect2, value: String, action: Callable, node_name: String, cell: bool = false) -> Button:
 	var button := Button.new()
 	button.text = value
@@ -287,8 +298,79 @@ func _button(parent: Node, rect: Rect2, value: String, action: Callable, node_na
 	button.add_theme_stylebox_override("pressed", _styles["selected_slot" if cell else "selected"])
 	button.add_theme_stylebox_override("disabled", _styles["empty" if cell else "button"])
 	button.pressed.connect(action)
+	if cell:
+		button.mouse_entered.connect(_show_item_tip.bind(button))
+		button.mouse_exited.connect(_hide_item_tip.bind(button))
+		button.visibility_changed.connect(_hide_item_tip.bind(button))
+		button.tree_exiting.connect(_hide_item_tip.bind(button))
 	_place(parent, button, rect, node_name)
 	return button
+
+
+## 提示使用高于酒馆界面的画布层，重叠时只覆盖画面，整棵控件树透传鼠标。
+func _build_item_tip() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = ITEM_TIP_LAYER
+	add_child(layer)
+	_item_tip = PanelContainer.new()
+	_item_tip.theme = theme
+	var style := _styles["tooltip"].duplicate() as StyleBoxTexture
+	style.set_content_margin_all(14)
+	_item_tip.add_theme_stylebox_override("panel", style)
+	_item_tip.custom_minimum_size.x = ITEM_TIP_WIDTH
+	_item_tip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_item_tip.hide()
+	_place(layer, _item_tip, Rect2(0, 0, ITEM_TIP_WIDTH, 0), "equipment_tip")
+	_item_tip.resized.connect(_position_item_tip)
+	var column := VBoxContainer.new()
+	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_theme_constant_override("separation", 5)
+	_item_tip.add_child(column)
+	# 装备文案已按属性分行，保留原行，首帧按文字实际尺寸铺开。
+	_item_tip_title = _label(column, Rect2(), "", 22, GOLD, "equipment_tip_title")
+	_item_tip_details = _label(column, Rect2(), "", 18, DIM, "equipment_tip_details")
+
+
+## 与当前图标上缘对齐，优先放右侧，靠近屏幕边缘时翻到左侧并收进视口。
+func _position_item_tip() -> void:
+	if _item_tip_source == null:
+		return
+	var slot_rect := _item_tip_source.get_global_rect()
+	var margin := Vector2.ONE * ITEM_TIP_MARGIN
+	var limit := (get_viewport_rect().size - _item_tip.size - margin).max(margin)
+	var x := slot_rect.end.x + ITEM_TIP_GAP
+	if x > limit.x:
+		x = slot_rect.position.x - _item_tip.size.x - ITEM_TIP_GAP
+	_item_tip.position = Vector2(x, slot_rect.position.y).clamp(margin, limit)
+
+
+## 复用格子换绑物品时，指针仍在格子上就地更新提示，包括换装或筛选造成的空格。
+func _set_item_tip(button: Button, text: String) -> void:
+	button.set_meta(&"item_tip", text)
+	if get_viewport().gui_get_hovered_control() == button:
+		_show_item_tip(button)
+
+
+## 指针进入时立即显示当前物品，无需等待停留时间。
+func _show_item_tip(button: Button) -> void:
+	var text := String(button.get_meta(&"item_tip", ""))
+	if text.is_empty():
+		_hide_item_tip(button)
+		return
+	var parts := text.split("\n", true, 1)
+	_item_tip_source = button
+	_item_tip_title.text = parts[0]
+	_item_tip_details.text = parts[1]
+	_item_tip.reset_size()
+	_position_item_tip()
+	_item_tip.show()
+
+
+## 只收起当前来源的提示，避免上一格的退出事件清掉下一格的内容。
+func _hide_item_tip(button: Button) -> void:
+	if _item_tip_source == button:
+		_item_tip_source = null
+		_item_tip.hide()
 
 
 ## 两窗标题与关闭键复用同一切片，关闭键保留明确的辅助提示。
@@ -301,7 +383,7 @@ func _header(panel: Panel, title: String, window: String, width: float) -> void:
 	close.tooltip_text = "关闭" + title
 
 
-## 角色窗固定搭建队伍区、装备八槽和详情位；属性与天赋沿用现有角色数据。
+## 角色窗固定搭建队伍区、装备八槽和详情位，装备名称交给悬停提示。
 func _build_role() -> void:
 	_role = _panel(self, Rect2(Vector2.ZERO, ROLE_SIZE), "window", "character_window")
 	_header(_role, "角色", "role", ROLE_SIZE.x)
@@ -330,18 +412,19 @@ func _build_role() -> void:
 			cell.icon = _atlas[slot_id]
 			cell.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 			cell.set_drag_forwarding(Callable(), _can_drop.bind(slot_id), _drop.bind(slot_id))
-			var description := _label(equipment, Rect2(86 if on_left else 438, 16 + 69 * i, 138, 51), "", 17)
-			description.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT if on_left else HORIZONTAL_ALIGNMENT_RIGHT
-			description.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-			_role_slots[slot_id] = {"button": cell, "label": description}
-	_candidate_box = VBoxContainer.new()
-	_candidate_box.add_theme_constant_override("separation", 0)
-	_place(equipment, _candidate_box, Rect2(190, 258, 283, 36))
+			var slot_label := _label(equipment, Rect2(86 if on_left else 438, 11 + 69 * i, 138, 60), roster.slot_name(slot_id), 17, DIM, "equip_label_" + slot_id)
+			slot_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT if on_left else HORIZONTAL_ALIGNMENT_RIGHT
+			slot_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+			_role_slots[slot_id] = cell
+	_candidate_box = HBoxContainer.new()
+	_candidate_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	_candidate_box.add_theme_constant_override("separation", 6)
+	_place(equipment, _candidate_box, Rect2(190, 258, 283, 36), "equipment_candidates")
 	_role_options = _panel(_role_content, Rect2(16, 455, 663, 162), "section")
 	_role_footer = _button(_role, Rect2(483, 625, 196, 36), "", _route.bind("sortie"), "prepare_to_sortie")
 
 
-## 根据当前查看对象和穿戴快照刷新角色数据；只切槽时仅重画候选区。
+## 根据当前成员和穿戴快照更新装备提示；只切槽时仅重画候选区。
 func _refresh_role() -> void:
 	if _target.is_empty() or not roster.service.is_recruited(_target):
 		_target = roster.inspected_class()
@@ -371,11 +454,8 @@ func _refresh_role() -> void:
 	var rows := roster.equip_view(_target)
 	for row: Dictionary in rows:
 		var slot_id := String(row["slot"])
-		var info: Dictionary = _role_slots[slot_id]
-		var label: Label = info["label"]
-		var button: Button = info["button"]
-		label.text = "%s\n%s" % [row["slot_name"], row["current_name"]]
-		button.tooltip_text = "%s · %s" % [row["slot_name"], row["current_name"]]
+		var button: Button = _role_slots[slot_id]
+		_set_item_tip(button, roster.equipment_tooltip(row["current"], slot_id))
 	_build_role_options()
 	_refresh_candidates(rows)
 
@@ -493,11 +573,11 @@ func _pick_slot(slot_id: String) -> void:
 	_refresh_candidates()
 
 
-## 角色装备候选来自背包和当前成员，改变槽位不重建窗口或背包。
+## 同槽候选用图标显示，悬停看物品详情，点选进入原有换装比较。
 func _refresh_candidates(rows: Array = []) -> void:
 	_clear(_candidate_box)
 	for slot_id: String in _role_slots:
-		var button: Button = _role_slots[slot_id]["button"]
+		var button: Button = _role_slots[slot_id]
 		button.add_theme_stylebox_override("normal", _styles["selected_slot" if slot_id == _slot else "empty"])
 	if _slot.is_empty():
 		_candidate_note("选装备槽查看可替换装备")
@@ -509,8 +589,12 @@ func _refresh_candidates(rows: Array = []) -> void:
 			continue
 		for candidate: Dictionary in row["candidates"]:
 			var id := String(candidate["id"])
-			var button := _button(_candidate_box, Rect2(), String(candidate["name"]), _candidate_clicked.bind(id), "candidate_" + id)
-			button.custom_minimum_size.y = 32
+			var button := _button(_candidate_box, Rect2(), "", _candidate_clicked.bind(id), "candidate_" + id, true)
+			button.custom_minimum_size = Vector2(36, 36)
+			button.icon = _atlas[_slot]
+			button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			button.add_theme_constant_override("icon_max_width", 28)
+			_set_item_tip(button, roster.equipment_tooltip(id, _slot))
 		if _candidate_box.get_child_count() == 0:
 			_candidate_note("暂无其他可用装备", "no_candidates")
 		return
@@ -594,7 +678,7 @@ func _refresh_bag() -> void:
 	_bind_bag_cells()
 
 
-## 重绑本页方格；空格跳过键盘焦点，仅多页时显示分页控件。
+## 重绑本页格子的图标和装备提示；空格跳过键盘焦点，仅多页时显示分页控件。
 func _bind_bag_cells() -> void:
 	var pages := maxi(1, ceili(_bag_rows.size() / float(PAGE_SIZE)))
 	_page = clampi(_page, 0, pages - 1)
@@ -604,7 +688,7 @@ func _bind_bag_cells() -> void:
 		cell.disabled = row.is_empty()
 		cell.focus_mode = Control.FOCUS_NONE if row.is_empty() else Control.FOCUS_ALL
 		cell.icon = _atlas.get(row.get("slot", ""))
-		cell.tooltip_text = "" if row.is_empty() else "%s · %s · %s" % [row["name"], roster.class_name_of(row["class_id"]), row["source"]]
+		_set_item_tip(cell, "" if row.is_empty() else roster.equipment_tooltip(row["id"], row["slot"]))
 	for i in _filters.size():
 		_filters[i].add_theme_stylebox_override("normal", _styles["selected" if i == _filter else "button"])
 	_counter.text = "%d 件物品" % _bag_rows.size()

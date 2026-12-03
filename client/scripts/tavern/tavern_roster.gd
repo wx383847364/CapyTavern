@@ -228,6 +228,22 @@ func _item_view(row: Dictionary, equipped: bool = false) -> Dictionary:
 	}
 
 
+## 装备槽、候选和背包共用悬停文案；套装效果按物品职业及当前专精显示。
+func equipment_tooltip(item_id: String, slot_id: String) -> String:
+	var row := service.table.item(item_id)
+	if row.is_empty():
+		return "%s\n未装备" % slot_name(slot_id)
+	var item := _item_view(row)
+	var class_id := String(item["class_id"])
+	var text := "%s\n%s · %s · %s" % [item["name"], class_name_of(class_id), slot_name(slot_id), item["source"]]
+	if not String(item["set_name"]).is_empty():
+		var set_info: Dictionary = service.table.sets[row["set_id"]]
+		var mage_spec := service.mage_spec()
+		var spec_id := display_spec(class_id, BattleConfig.formal_specs(service.battle_slots(), mage_spec), service.slot_of(class_id), mage_spec)
+		text += "\n%s（%d 件套）\n%s" % [item["set_name"], set_info["pieces"].size(), set_effect(class_id, spec_id)]
+	return text
+
+
 ## 使用与出征相同的正式槽位规则；混编寒霜仍显示已保存的寒霜技能。
 func display_spec(class_id: String, specs: Array, slot: int, mage_spec: String) -> String:
 	if slot >= 0 and slot < specs.size():
