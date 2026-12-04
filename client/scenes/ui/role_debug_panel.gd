@@ -6,6 +6,7 @@ signal restore_requested(target_id: String)
 signal writeback_requested(target_id: String)
 signal input_boundary_changed
 
+const HitFeelPanel := preload("res://scenes/ui/hit_feel_debug_panel.gd")
 const CjkFont := preload("res://scenes/ui/cjk_font.gd")
 const FIELDS := {
 	"speed": ["移速（单位/秒）", 10.0, 600.0, 1.0, "%.0f"],
@@ -13,6 +14,7 @@ const FIELDS := {
 	"scale": ["Spine 缩放倍率", 0.25, 10.00, 0.01, "%.2f"],
 }
 
+var hit_feel: HitFeelPanel
 var _target_id := ""
 var _button: Button
 var _panel: PanelContainer
@@ -118,6 +120,32 @@ func _ready() -> void:
 	show_target("", "", {}, true)
 
 
+## 复用场景已载入的角色表、调试主题和输入边界。
+func enable_hit_feel(roles: Dictionary) -> void:
+	if hit_feel != null:
+		return
+	var column := _target_label.get_parent()
+	var entry := Button.new()
+	entry.name = "HitFeelEntry"
+	entry.text = "打击感调试"
+	entry.focus_mode = Control.FOCUS_NONE
+	entry.custom_minimum_size.y = 40
+	column.add_child(entry)
+	column.move_child(entry, 0)
+	hit_feel = HitFeelPanel.new()
+	hit_feel.name = "HitFeelDebug"
+	_panel.get_parent().add_child(hit_feel)
+	hit_feel.configure_roles(roles)
+	entry.pressed.connect(_open_hit_feel)
+
+
+## 选择后收起右上角工具列表，让新开关独立管理浮窗。
+func _open_hit_feel() -> void:
+	_panel.hide()
+	hit_feel.open_panel()
+	input_boundary_changed.emit()
+
+
 ## 滑条按表内范围拖动；数字框可提交超出滑条范围的有限数值，只有数字框获得键盘焦点。
 func _add_row(column: VBoxContainer, key: String) -> void:
 	var spec: Array = FIELDS[key]
@@ -178,21 +206,29 @@ func show_target(target_id: String, caption: String, values: Dictionary, force: 
 		_render_value(key)
 
 
-## 焦点仅在本面板数字框内时，场景让出键盘和持续方向输入。
+## 调试工具的数字框获得焦点时，场景让出键盘和持续方向输入。
 func owns_keyboard() -> bool:
+	return _owns_role_field() or (hit_feel != null and hit_feel.owns_keyboard())
+
+
+## 原角色输入框有独立的草稿和回填规则。
+func _owns_role_field() -> bool:
 	return _panel != null and _panel.visible and _fields.values().has(get_viewport().gui_get_focus_owner())
 
 
-## 位置使用视口坐标，包含按钮和打开后的面板空白。
+## 位置使用视口坐标，同时包含角色调参窗口和打击感工具。
 func covers_point(pos: Vector2) -> bool:
 	return _button != null and visible and (
 		_button.get_global_rect().has_point(pos) or (_panel.visible and _panel.get_global_rect().has_point(pos))
+		or (hit_feel != null and hit_feel.covers_point(pos))
 	)
 
 
-## Esc 撤销草稿且只结束编辑。点面板外失焦时提交，并消费这一次点击。
+## 先交给打击感面板处理长按手势，再处理数值框的撤销和失焦提交。
 func capture_before_gui(event: InputEvent) -> bool:
-	if not owns_keyboard():
+	if hit_feel != null and hit_feel.capture_before_gui(event):
+		return true
+	if not _owns_role_field():
 		return false
 	if event.is_action_pressed("cancel_layer"):
 		_cancel_draft()

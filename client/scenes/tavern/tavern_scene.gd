@@ -56,7 +56,7 @@ var _formal_prepared: Dictionary = {}
 @onready var _view: Node2D = $View
 
 
-## 酒馆初始化沿用原规则；日志先于布局检查，失败退出有明确原因。
+## 初始化酒馆、队伍和调试入口。布局或几何不合法时写明退出原因。
 func _ready() -> void:
 	TavernEvents.observe_window(get_tree().root)
 	TavernEvents.diagnostic("scene_entered", {"scene": scene_file_path})
@@ -104,6 +104,7 @@ func _ready() -> void:
 	_role_debug = RoleDebugPanel.new()
 	_role_debug.name = "RoleDebug"
 	add_child(_role_debug)
+	_role_debug.enable_hit_feel(_role_rows)
 	_role_debug.value_changed.connect(_on_debug_value_changed)
 	_role_debug.restore_requested.connect(_on_debug_restore)
 	_role_debug.writeback_requested.connect(_on_debug_writeback)
@@ -338,13 +339,20 @@ func _captain_spine() -> Dictionary:
 	return _debug_spines.get(class_id, _role_rows.get(class_id, {}).get("spine", {}))
 
 
-## 以当前队长身份刷新调试控件，成员为空或角色行缺失时禁用。
+## 角色调参跟随队长，打击感可手选有 Spine 的职业，并读取和场景相同的本机覆盖。
 func _sync_role_debug(spine: Dictionary, force: bool = false) -> void:
 	if _role_debug == null:
 		return
 	var class_id := sim.captain_class
 	var role: Dictionary = _role_rows.get(class_id, {})
-	if not sim.has_captain or role.is_empty():
+	var has_target := sim.has_captain and not role.is_empty()
+	if _role_debug.hit_feel.is_session_open():
+		var radius := float(sim.layout["captain"]["radius"])
+		if has_target:
+			_role_debug.hit_feel.set_scene_target(class_id, String(role["name"]), spine, radius, _debug_spines)
+		else:
+			_role_debug.hit_feel.set_scene_target("", "", {}, radius, _debug_spines)
+	if not has_target:
 		_role_debug.show_target("", "", {})
 		return
 	_role_debug.show_target(class_id, "当前队长 · %s" % role["name"], {

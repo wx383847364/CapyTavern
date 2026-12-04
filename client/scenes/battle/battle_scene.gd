@@ -136,6 +136,7 @@ func _ready() -> void:
 	_role_debug = RoleDebugPanel.new()
 	_role_debug.name = "RoleDebug"
 	add_child(_role_debug)
+	_role_debug.enable_hit_feel(_config["classes"])
 	_role_debug.value_changed.connect(_on_debug_value_changed)
 	_role_debug.restore_requested.connect(_on_debug_restore)
 	_role_debug.writeback_requested.connect(_on_debug_writeback)
@@ -371,10 +372,16 @@ func _spines_by_unit() -> Dictionary[int, Dictionary]:
 	return out
 
 
-## 跟随选人和倒地状态刷新目标，显示当前单位的实际速度和视觉倍率。
+## 角色调参跟随存活角色。打击感工具也能手选职业，使用和战场相同的本机覆盖。
 func _sync_role_debug(force: bool = false) -> void:
 	if _role_debug == null:
 		return
+	if _role_debug.hit_feel != null and _role_debug.hit_feel.is_session_open():
+		var preview_unit := controller.selected_unit()
+		if preview_unit == null:
+			_role_debug.hit_feel.set_scene_target("", "", {}, float(_config.get("unit_radius", 22.0)), _debug_spines)
+		else:
+			_role_debug.hit_feel.set_scene_target(preview_unit.kind, preview_unit.display_name, _unit_spine(preview_unit), preview_unit.radius, _debug_spines)
 	var unit := _role_debug_target()
 	if unit == null:
 		_role_debug.show_target("", "", {})

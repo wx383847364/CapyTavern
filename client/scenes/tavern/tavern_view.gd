@@ -166,7 +166,7 @@ func _text(pos: Vector2, text: String, size: int, color: Color, width: float = -
 	draw_string(_font, pos, text, align, width, size, color)
 
 
-## 按队长职业替换实例，动画与遮挡共用显示脚点；缩放只作用于 Spine。
+## 按队长职业替换序列帧实例。统一 Spine 接口负责换动作和推进，脚点用于遮挡。
 func _update_captain_spine(class_id: String, walking: bool, delta: float) -> void:
 	var spine: Dictionary = _snapshot.get("spine", {})
 	if class_id != _captain_class:
@@ -194,12 +194,12 @@ func _update_captain_spine(class_id: String, walking: bool, delta: float) -> voi
 	if animation != _captain_request:
 		_captain_request = animation
 		if animation != _captain_animation and CharacterSpine.animation_duration(_captain_spine, class_id, String(spine["asset_path"]), animation) > 0.0:
-			_captain_spine.call("get_animation_state").call("set_animation", animation, true, 0)
+			CharacterSpine.play(_captain_spine, animation, true)
 			_captain_animation = animation
 			# 先显示动作首帧，缺动作时保留当前有效轨道和它的播放倍率。
 			delta = 0.0
 	var rate := float(spine.get("run_speed", 1.0)) if _captain_animation == "walk" else 1.0
-	_captain_spine.call("update_skeleton", delta * rate)
+	CharacterSpine.advance(_captain_spine, delta * rate)
 
 
 ## 只为已接受的右键走位播放浅绿落点动画。

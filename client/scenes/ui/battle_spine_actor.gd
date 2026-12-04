@@ -59,7 +59,7 @@ func shows_death() -> bool:
 	return _animation == "death"
 
 
-## 消费真实动作通知，并按显示快照更新脚点。暂停时保持轨道帧和待播事件。
+## 消费战斗动作通知并在共享 Spine 轨道上推进。暂停时保持轨道帧和待播事件。
 func advance(unit: Dictionary, attack: Dictionary, reactions: Dictionary, delta: float, paused: bool, spine: Dictionary) -> void:
 	var motion: Dictionary = unit["motion"]
 	var facing: int = motion.get("preview_facing", motion["facing"])
@@ -86,16 +86,16 @@ func advance(unit: Dictionary, attack: Dictionary, reactions: Dictionary, delta:
 	sprite.call("get_skeleton").call("set_scale_x", float(display_facing))
 	if changed or paused:
 		# 应用起手帧或显示变换，暂停和动作首帧都不推进时序。
-		sprite.call("update_skeleton", 0.0)
+		CharacterSpine.advance(sprite, 0.0)
 	elif _action_duration > 0.0:
 		# 单次动作到末尾后停止推进，倒地与缺循环素材都可以保留有效画面。
 		var step := minf(delta, maxf(0.0, _action_duration - _elapsed))
 		_elapsed += step
-		sprite.call("update_skeleton", step * _action_rate)
+		CharacterSpine.advance(sprite, step * _action_rate)
 	elif _animation == "run":
-		sprite.call("update_skeleton", delta * float(spine.get("run_speed", 1.0)))
+		CharacterSpine.advance(sprite, delta * float(spine.get("run_speed", 1.0)))
 	else:
-		sprite.call("update_skeleton", delta)
+		CharacterSpine.advance(sprite, delta)
 
 
 ## 受击优先于施法，未结束的受击或施法盖过普攻；缺动作可以落到同帧其他有效通知。
@@ -139,7 +139,7 @@ func _advance_alive(attack: Dictionary, reactions: Dictionary, facing: int, movi
 	return false
 
 
-## 同一骨架和脚点切换动作，duration 为源时长，轨道计时使用实际播放秒数。
+## 通过共享播放入口切换动作，duration 为源时长，轨道计时使用实际播放秒数。
 func _play(name: String, facing: int, duration: float = 0.0, rate: float = 1.0) -> void:
 	_animation = name
 	_elapsed = 0.0
@@ -147,7 +147,7 @@ func _play(name: String, facing: int, duration: float = 0.0, rate: float = 1.0) 
 	_action_rate = rate
 	_action_facing = facing
 	_loop_request = ""
-	sprite.call("get_animation_state").call("set_animation", name, duration == 0.0, 0)
+	CharacterSpine.play(sprite, name, duration == 0.0)
 
 
 ## 当帧隐藏该职业节点，再在帧末释放。

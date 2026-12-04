@@ -1,5 +1,7 @@
 # 战士 Spine 战斗接入方案（P5）
 
+> 此页记录 2026-11-29 的 P5 历史候选。现行客户端使用[四职业整帧 Spine 接入约定](../长期主文档/协作与执行/序列帧%20Spine%20制作提示词.md)。
+
 截至 2026-11-29，友方战士的待机、跑步和普攻已接入主仓工作区。独立功能验收有条件通过，正式落盘和 Mac／Web 本地启动通过独立复验。本阶段覆盖战斗内存活的友方战士。其余职业、敌人和倒地单位继续使用现有占位表现。
 
 ## 方案取舍
@@ -22,7 +24,7 @@
 
 视图加载一次共享骨架数据，每个战士拥有独立的 `SpineSprite` 和动画轨道。脚点使用战斗显示坐标，按单位占位直径适配大小，水平朝向由骨架镜像。地面在下，单位按脚点顺序绘制，战斗反馈、前景和 HUD 在上，点击仍使用原有命中几何。扩展、骨架、图集、纹理或必需动画不可用时，用原占位显示并继续战斗。
 
-[战士资源目录](../../client/assets/art/battle/warrior_spine) 包含 `warrior.spine-json`、`warrior.atlas`、`warrior.png`。Spine 4.2.43 Essential 导出 2048×1024 单页图集，包含 18 个 region。Godot 导入器通过 `.spine-json` 后缀识别 JSON 骨架。可编辑源稿是 `/private/tmp/capytavern-p5-warrior/tank-run.spine`。
+当时的战士资源目录 `client/assets/art/battle/warrior_spine` 已退役，原候选包含 `warrior.spine-json`、`warrior.atlas`、`warrior.png`。Spine 4.2.43 Essential 导出 2048×1024 单页图集，包含 18 个 region。Godot 导入器通过 `.spine-json` 后缀识别 JSON 骨架。可编辑源稿是 `/private/tmp/capytavern-p5-warrior/tank-run.spine`。
 
 隔离构建使用 Godot 4.7.2 stable（`ed1daf0bf`）、Spine 4.2 GDExtension（`5cb78e77d3711ddcd80c7bd043bb11cf70fcc88c`）和 godot-cpp（`c83a65144f01ad65b4fbbca76f1a4108d2fca1f2`）。候选含图集分配与资源注册两处 Godot 4.7 适配，Web 采用单线程 WebAssembly 扩展。标准构建入口为 `python3 tools/client/build_debug.py`，本轮在隔离工程中验证。构建输入、补丁、出包清单和复现步骤见 [构建证据](/private/tmp/capytavern-p5-packaging-61142/verification.txt)。
 
